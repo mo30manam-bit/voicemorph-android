@@ -526,8 +526,13 @@ class AudioMonitorService : Service() {
 
     private fun toggleRecording() {
         if (!running) return
-        if (recording) finishRecording() else beginRecording()
-        saveStatus(if (recording) "ضبط WAV فعال است" else "ضبط WAV پایان یافت")
+        if (recording) {
+            finishRecording()
+            saveStatus("ضبط WAV پایان یافت و فایل ذخیره شد")
+        } else {
+            beginRecording()
+            if (recording) saveStatus("ضبط WAV فعال است")
+        }
     }
 
     private fun beginRecording() {
