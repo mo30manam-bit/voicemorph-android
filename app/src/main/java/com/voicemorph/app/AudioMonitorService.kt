@@ -73,11 +73,6 @@ class AudioMonitorService : Service() {
     private var recordingRate = 48000
     private var currentRate = 48000
 
-    private var pendingTaps = 0
-    private var holdTriggered = false
-    private var tapResolver: Runnable? = null
-    private var holdResolver: Runnable? = null
-
     override fun onCreate() {
         super.onCreate()
         audioManager = getSystemService(AUDIO_SERVICE) as AudioManager
@@ -105,45 +100,25 @@ class AudioMonitorService : Service() {
                 override fun onMediaButtonEvent(mediaButtonIntent: Intent): Boolean {
                     val event = mediaButtonIntent.getParcelableExtra<android.view.KeyEvent>(Intent.EXTRA_KEY_EVENT) ?: return false
                     val key = event.keyCode
-                    val supported = key == android.view.KeyEvent.KEYCODE_HEADSETHOOK ||
-                        key == android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE ||
+
+                    // Soundcore R50i NC reports its double-tap media commands as
+                    // MEDIA_PLAY_PAUSE (right earbud) or MEDIA_NEXT (left earbud).
+                    // The earbuds already detect the two physical taps, so Android
+                    // receives one media-key press for the completed double tap.
+                    val recordingKey = key == android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE ||
+                        key == android.view.KeyEvent.KEYCODE_MEDIA_NEXT ||
+                        key == android.view.KeyEvent.KEYCODE_HEADSETHOOK ||
                         key == android.view.KeyEvent.KEYCODE_MEDIA_PLAY ||
-                        key == android.view.KeyEvent.KEYCODE_MEDIA_PAUSE ||
-                        key == android.view.KeyEvent.KEYCODE_MEDIA_NEXT
-                    if (!supported) return super.onMediaButtonEvent(mediaButtonIntent)
+                        key == android.view.KeyEvent.KEYCODE_MEDIA_PAUSE
 
-                    if (event.action == android.view.KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-                        if (pendingTaps >= 2) {
-                            tapResolver?.let { main.removeCallbacks(it) }
-                            holdResolver = Runnable {
-                                holdTriggered = true
-                                switchMode()
-                                pendingTaps = 0
-                            }
-                            main.postDelayed(holdResolver!!, 700)
-                        }
-                        return true
-                    }
+                    if (!recordingKey) return super.onMediaButtonEvent(mediaButtonIntent)
 
-                    if (event.action == android.view.KeyEvent.ACTION_UP) {
-                        holdResolver?.let { main.removeCallbacks(it) }
-                        holdResolver = null
-                        if (holdTriggered) {
-                            holdTriggered = false
-                            pendingTaps = 0
-                            return true
+                    if (event.action == android.view.KeyEvent.ACTION_UP && event.repeatCount == 0) {
+                        if (running) {
+                            toggleRecording()
+                        } else {
+                            saveStatus("برای ضبط، ابتدا شنیدن زنده را شروع کن")
                         }
-                        pendingTaps++
-                        tapResolver?.let { main.removeCallbacks(it) }
-                        tapResolver = Runnable {
-                            when (pendingTaps) {
-                                1 -> if (running) { if (paused) resumeAudio() else pauseAudio() }
-                                2 -> if (running) toggleRecording()
-                            }
-                            pendingTaps = 0
-                        }
-                        main.postDelayed(tapResolver!!, 380)
-                        return true
                     }
                     return true
                 }
@@ -600,16 +575,6 @@ class AudioMonitorService : Service() {
             recordingFile = null
             recordingBytes = 0L
         }
-    }
-
-    private fun switchMode() {
-        if (!running) return
-        if (recording) finishRecording()
-        mode = when (mode) { 1 -> 2; 2 -> 3; else -> 1 }
-        stopAudio()
-        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putInt("mode", mode).putBoolean("was_running", true).apply()
-        startForegroundCompat(buildNotification("تغییر به حالت " + mode))
-        startAudioAsync()
     }
 
     private fun pauseAudio() {
