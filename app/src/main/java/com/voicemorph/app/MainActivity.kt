@@ -29,7 +29,7 @@ class MainActivity : Activity() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding(26,32,26,32)
+            setPadding(26,24,26,24)
             setBackgroundColor(Color.rgb(12,16,30))
         }
         root.addView(TextView(this).apply {
@@ -37,34 +37,36 @@ class MainActivity : Activity() {
             typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
         }, params())
         root.addView(TextView(this).apply {
-            text = "Live voice effects • Local audio preview"; textSize = 14f
+            text = "پروفایل‌های تغییر طنین صدا"; textSize = 14f
             setTextColor(Color.LTGRAY); gravity = Gravity.CENTER
         }, params())
         status = TextView(this).apply {
             text = "آماده اجرا"; textSize = 16f; setTextColor(Color.rgb(100,220,180))
-            gravity = Gravity.CENTER; setPadding(0,24,0,18)
+            gravity = Gravity.CENTER; setPadding(0,18,0,12)
         }
         root.addView(status, params())
         addEffect(root,"صدای طبیعی",0)
-        addEffect(root,"صدای بم",1)
-        addEffect(root,"صدای زیر",2)
-        addEffect(root,"ربات",3)
+        addEffect(root,"زنانه",1)
+        addEffect(root,"مردانه",2)
+        addEffect(root,"جوان",3)
+        addEffect(root,"پیر",4)
+        addEffect(root,"ربات",5)
         root.addView(Button(this).apply {
             text = "شروع / توقف شنیدن زنده"
             setOnClickListener { if (running) stopAudio() else requestAndStart() }
         }, params())
         root.addView(TextView(this).apply {
-            text = "این نسخه صدای میکروفون را داخل برنامه پردازش و پخش می‌کند؛ صدای تماس سیم‌کارت را تغییر نمی‌دهد."
+            text = "پروفایل‌های زنانه، مردانه، جوان و پیر در این نسخه، تغییرات اولیهٔ طنین و فیلتر صوتی هستند و هنوز تبدیل واقع‌گرایانهٔ جنسیت یا سن صدا نیستند. این برنامه صدای تماس سیم‌کارت را تغییر نمی‌دهد."
             textSize = 12f; setTextColor(Color.LTGRAY); gravity = Gravity.CENTER
-            setPadding(8,20,8,0)
+            setPadding(8,18,8,0)
         }, params())
         setContentView(root)
     }
 
-    private fun params() = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin=7 }
+    private fun params() = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin=6 }
     private fun addEffect(root: LinearLayout, label: String, value: Int) {
         root.addView(Button(this).apply { text=label; setOnClickListener {
-            effect=value; status.text="افکت انتخاب‌شده: " + label
+            effect=value; status.text="پروفایل انتخاب‌شده: " + label
         } },params())
     }
 
@@ -90,16 +92,28 @@ class MainActivity : Activity() {
             recorder?.startRecording(); player?.play(); running=true
             status.text="در حال پردازش زنده"
             thread(name="VoiceMorphAudio") {
-                val input=ShortArray(1024); val output=ShortArray(1024); var phase=0.0
+                val input=ShortArray(1024); val output=ShortArray(1024)
+                var low=0.0; var phase=0.0; var robotPhase=0.0
                 while(running) {
                     val n=recorder?.read(input,0,input.size) ?: -1
                     if(n>0) {
+                        val selected=effect
                         for(i in 0 until n) {
                             val x=input[i].toDouble()
-                            val y=when(effect) {
-                                1 -> x*0.72
-                                2 -> x*1.22
-                                3 -> x*sin(phase).also { phase += 2.0*PI*38.0/rate }
+                            low += 0.18 * (x-low)
+                            val high=x-low
+                            val y=when(selected) {
+                                1 -> high*1.35 + low*0.30       // brighter, feminine-leaning EQ
+                                2 -> low*1.25 + high*0.48       // warmer, masculine-leaning EQ
+                                3 -> high*1.18 + low*0.72       // brighter, youthful tone
+                                4 -> {
+                                    phase += 2.0*PI*4.2/rate
+                                    (low*0.95 + high*0.62) * (0.86 + 0.14*sin(phase))
+                                }
+                                5 -> {
+                                    robotPhase += 2.0*PI*42.0/rate
+                                    x * sin(robotPhase)
+                                }
                                 else -> x
                             }
                             output[i]=y.toInt().coerceIn(-32768,32767).toShort()
