@@ -1,7 +1,10 @@
 package com.voicemorph.app
 
 import android.app.*
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.media.*
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.session.MediaSession
@@ -10,15 +13,30 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.os.Process
 import android.os.PowerManager
-import kotlin.concurrent.thread
+import android.os.Process
 import java.io.File
 import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
+/**
+ * VoiceMorph audio engine.
+ *
+ * Mode 1: built-in phone microphone -> Bluetooth media output (A2DP/LE).
+ * Mode 2: Bluetooth HFP/LE microphone -> built-in phone speaker.
+ * Mode 3: both directions concurrently, with independent capture/playback objects.
+ *
+ * Mode 3 depends on the handset audio policy allowing simultaneous built-in and
+ * Bluetooth capture. The app verifies the selected routes and reports failure
+ * instead of silently routing the headset microphone back to the headset.
+ */
 class AudioMonitorService : Service() {
     companion object {
         const val ACTION_START = "com.voicemorph.app.START_MONITOR"
@@ -28,73 +46,99 @@ class AudioMonitorService : Service() {
         const val EXTRA_MODE = "audio_mode"
         private const val CHANNEL = "voicemorph_monitor"
         private const val NOTIFICATION_ID = 4102
+        private const val PREFS = "voicemorph_state"
     }
 
     @Volatile private var running = false
     @Volatile private var paused = false
-    private var recorder: AudioRecord? = null
-    private var headsetRecorder: AudioRecord? = null
-    private var player: AudioTrack? = null
-    private var headsetPlayer: AudioTrack? = null
-    private var wakeLock: PowerManager.WakeLock? = null
-    private var restartAttempts = 0
-    private lateinit var manager: AudioManager
-    private var mediaSession: MediaSession? = null
+    @Volatile private var recording = false
+    @Volatile private var generation = 0
+    @Volatile private var mode = 1
+
+    private val lock = Any()
+    private lateinit var audioManager: AudioManager
     private val main = Handler(Looper.getMainLooper())
-    private var mode = 1
+    private var mediaSession: MediaSession? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+
+    private var phoneRecorder: AudioRecord? = null
+    private var headsetRecorder: AudioRecord? = null
+    private var phonePlayer: AudioTrack? = null
+    private var headsetPlayer: AudioTrack? = null
+    private var echoCanceler: AcousticEchoCanceler? = null
+    private var communicationDevice: AudioDeviceInfo? = null
+    private var previousAudioMode = AudioManager.MODE_NORMAL
     private var recordingFile: RandomAccessFile? = null
     private var recordingBytes = 0L
-    @Volatile private var recording = false
-    @Volatile private var failureHandling = false
-    private var echoCanceler: AcousticEchoCanceler? = null
+    private var recordingRate = 48000
+    private var currentRate = 48000
+
     private var pendingTaps = 0
     private var holdTriggered = false
     private var tapResolver: Runnable? = null
     private var holdResolver: Runnable? = null
-    private val rate = 48000
 
     override fun onCreate() {
         super.onCreate()
-        manager = getSystemService(AUDIO_SERVICE) as AudioManager
+        audioManager = getSystemService(AUDIO_SERVICE) as AudioManager
+        previousAudioMode = audioManager.mode
+        createNotificationChannel()
+        createMediaSession()
+    }
+
+    private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= 26) {
-            val channel = NotificationChannel(CHANNEL, "VoiceMorph audio monitor", NotificationManager.IMPORTANCE_LOW)
-            channel.description = "Visible status and stop control for live audio"
+            val channel = NotificationChannel(CHANNEL, "VoiceMorph live audio", NotificationManager.IMPORTANCE_LOW)
+            channel.description = "Visible controls for VoiceMorph microphone monitoring"
             getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
-        createMediaSession()
     }
 
     private fun createMediaSession() {
         mediaSession = MediaSession(this, "VoiceMorph").apply {
             setFlags(MediaSession.FLAG_HANDLES_MEDIA_BUTTONS or MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS)
             setCallback(object : MediaSession.Callback() {
-                override fun onPlay() { resumeAudio() }
-                override fun onPause() { pauseAudio() }
-                override fun onStop() { stopFromControl() }
+                override fun onPlay() = resumeAudio()
+                override fun onPause() = pauseAudio()
+                override fun onStop() = stopFromControl()
+
                 override fun onMediaButtonEvent(mediaButtonIntent: Intent): Boolean {
                     val event = mediaButtonIntent.getParcelableExtra<android.view.KeyEvent>(Intent.EXTRA_KEY_EVENT) ?: return false
-                    val code = event.keyCode
-                    val supported = code == android.view.KeyEvent.KEYCODE_HEADSETHOOK || code == android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || code == android.view.KeyEvent.KEYCODE_MEDIA_PLAY || code == android.view.KeyEvent.KEYCODE_MEDIA_PAUSE || code == android.view.KeyEvent.KEYCODE_MEDIA_NEXT
+                    val key = event.keyCode
+                    val supported = key == android.view.KeyEvent.KEYCODE_HEADSETHOOK ||
+                        key == android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE ||
+                        key == android.view.KeyEvent.KEYCODE_MEDIA_PLAY ||
+                        key == android.view.KeyEvent.KEYCODE_MEDIA_PAUSE ||
+                        key == android.view.KeyEvent.KEYCODE_MEDIA_NEXT
                     if (!supported) return super.onMediaButtonEvent(mediaButtonIntent)
+
                     if (event.action == android.view.KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-                        if (pendingTaps == 2) {
+                        if (pendingTaps >= 2) {
                             tapResolver?.let { main.removeCallbacks(it) }
-                            holdTriggered = false
-                            holdResolver = Runnable { holdTriggered = true; switchMode(); pendingTaps = 0 }
+                            holdResolver = Runnable {
+                                holdTriggered = true
+                                switchMode()
+                                pendingTaps = 0
+                            }
                             main.postDelayed(holdResolver!!, 700)
                         }
                         return true
                     }
+
                     if (event.action == android.view.KeyEvent.ACTION_UP) {
                         holdResolver?.let { main.removeCallbacks(it) }
                         holdResolver = null
-                        if (holdTriggered) { holdTriggered = false; return true }
+                        if (holdTriggered) {
+                            holdTriggered = false
+                            pendingTaps = 0
+                            return true
+                        }
                         pendingTaps++
                         tapResolver?.let { main.removeCallbacks(it) }
                         tapResolver = Runnable {
                             when (pendingTaps) {
                                 1 -> if (running) { if (paused) resumeAudio() else pauseAudio() }
-                                2 -> if (running) { if (recording) finishRecording() else beginRecording() }
+                                2 -> if (running) toggleRecording()
                             }
                             pendingTaps = 0
                         }
@@ -113,270 +157,384 @@ class AudioMonitorService : Service() {
         when (intent?.action) {
             ACTION_STOP -> {
                 stopAudio()
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean("was_running", false).apply()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
             }
-            ACTION_RECORD_TOGGLE -> { if (running) { if (recording) finishRecording() else beginRecording() } else notifyStatus("ابتدا شنیدن زنده را شروع کن") }
-            ACTION_PAUSE_TOGGLE -> { if (running) { if (paused) resumeAudio() else pauseAudio() } }
+            ACTION_RECORD_TOGGLE -> {
+                if (running) toggleRecording() else saveStatus("برای ضبط، ابتدا شنیدن زنده را شروع کن")
+            }
+            ACTION_PAUSE_TOGGLE -> {
+                if (running) { if (paused) resumeAudio() else pauseAudio() }
+            }
             ACTION_START -> {
                 val requestedMode = intent.getIntExtra(EXTRA_MODE, 1).coerceIn(1, 3)
                 if (running && requestedMode == mode) return START_STICKY
-                if (running) stopAudio()
                 mode = requestedMode
-                val title = when (mode) { 1 -> "Phone microphone → headset"; 2 -> "Headset microphone → phone speaker"; else -> "Two-way hands-free intercom" }
-                startForegroundCompat(notification("Starting: $title"))
-                startAudio()
+                stopAudio()
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                    .putBoolean("was_running", true).putInt("mode", mode).apply()
+                startForegroundCompat(buildNotification("در حال آماده‌سازی حالت " + mode))
+                startAudioAsync()
+            }
+            null -> {
+                val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+                if (prefs.getBoolean("was_running", false)) {
+                    mode = prefs.getInt("mode", 1).coerceIn(1, 3)
+                    startForegroundCompat(buildNotification("بازیابی سرویس صوتی"))
+                    startAudioAsync()
+                    return START_STICKY
+                }
+                return START_NOT_STICKY
             }
         }
         return START_STICKY
     }
 
-    private fun startForegroundCompat(n: Notification) {
+    private fun startForegroundCompat(notification: Notification) {
         if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(NOTIFICATION_ID, n, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
-        } else startForeground(NOTIFICATION_ID, n)
+            startForeground(NOTIFICATION_ID, notification, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
     }
 
-    private fun notification(message: String): Notification {
-        val stop = Intent(this, AudioMonitorService::class.java).setAction(ACTION_STOP)
-        val pause = Intent(this, AudioMonitorService::class.java).setAction(ACTION_PAUSE_TOGGLE)
-        val stopPending = PendingIntent.getService(this, 7, stop, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val pausePending = PendingIntent.getService(this, 8, pause, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val open = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        val openPending = PendingIntent.getActivity(this, 9, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        return Notification.Builder(this, CHANNEL)
+    private fun buildNotification(message: String): Notification {
+        val stopIntent = Intent(this, AudioMonitorService::class.java).setAction(ACTION_STOP)
+        val pauseIntent = Intent(this, AudioMonitorService::class.java).setAction(ACTION_PAUSE_TOGGLE)
+        val recordIntent = Intent(this, AudioMonitorService::class.java).setAction(ACTION_RECORD_TOGGLE)
+        val stopPending = PendingIntent.getService(this, 71, stopIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val pausePending = PendingIntent.getService(this, 72, pauseIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val recordPending = PendingIntent.getService(this, 73, recordIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val openIntent = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        val openPending = PendingIntent.getActivity(this, 74, openIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val builder = Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentTitle("VoiceMorph · Live audio")
+            .setContentTitle("VoiceMorph · صدای زنده")
             .setContentText(message)
             .setContentIntent(openPending)
             .setOngoing(true)
             .addAction(Notification.Action.Builder(null, if (paused) "ادامه" else "مکث", pausePending).build())
+            .addAction(Notification.Action.Builder(null, if (recording) "پایان ضبط" else "ضبط WAV", recordPending).build())
             .addAction(Notification.Action.Builder(null, "توقف", stopPending).build())
-            .build()
+        if (Build.VERSION.SDK_INT >= 31) builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+        return builder.build()
     }
 
-    private fun notifyStatus(message: String) {
-        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(message))
+    private fun saveStatus(message: String) {
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+            .putString("status", message)
+            .putBoolean("running", running)
+            .putBoolean("paused", paused)
+            .putBoolean("recording", recording)
+            .putInt("mode", mode)
+            .apply()
+        if (running || message.startsWith("شروع ناموفق")) {
+            getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification(message))
+        }
     }
 
-    private fun startAudio() {
-        try {
-            manager.mode = AudioManager.MODE_IN_COMMUNICATION
-            val inputs = manager.getDevices(AudioManager.GET_DEVICES_INPUTS)
-            val outputs = manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-            val btIn = inputs.firstOrNull {
-                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-                    (Build.VERSION.SDK_INT >= 31 && it.type == AudioDeviceInfo.TYPE_BLE_HEADSET)
-            }
-            val btOut = if (Build.VERSION.SDK_INT >= 31) {
-                manager.availableCommunicationDevices.firstOrNull {
-                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-                        (Build.VERSION.SDK_INT >= 31 && it.type == AudioDeviceInfo.TYPE_BLE_HEADSET)
+    private fun startAudioAsync() {
+        val token = synchronized(lock) {
+            generation += 1
+            generation
+        }
+        thread(name = "VoiceMorphAudioSetup", isDaemon = true) { startAudio(token) }
+    }
+
+    private fun startAudio(token: Int) {
+        synchronized(lock) {
+            if (token != generation) return
+            var phoneIn: AudioRecord? = null
+            var headsetIn: AudioRecord? = null
+            var phoneOut: AudioTrack? = null
+            var headsetOut: AudioTrack? = null
+            try {
+                val inputsBefore = audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS).toList()
+                val outputsBefore = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList()
+                val builtInMic = inputsBefore.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }
+                    ?: throw IllegalStateException("میکروفون داخلی گوشی شناسایی نشد")
+                val speaker = outputsBefore.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                    ?: throw IllegalStateException("بلندگوی داخلی گوشی شناسایی نشد")
+
+                val sampleRate = if (mode == 1) 48000 else 16000
+                currentRate = sampleRate
+                val inMin = AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+                val outMin = AudioTrack.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
+                if (inMin <= 0 || outMin <= 0) {
+                    throw IllegalStateException("گوشی این نرخ نمونه‌برداری صوتی را پشتیبانی نکرد؛ نرخ=" + sampleRate)
                 }
-            } else outputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
+                val inBuffer = maxOf(inMin * 3, 4096)
+                val outBuffer = maxOf(outMin * 3, 4096)
+                val inFormat = AudioFormat.Builder().setSampleRate(sampleRate)
+                    .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build()
+                val outFormat = AudioFormat.Builder().setSampleRate(sampleRate)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build()
 
-            if (mode in 1..3 && btOut == null) throw IllegalStateException("هندزفری بلوتوث با مسیر مکالمه (HFP/SCO) پیدا نشد")
-            if (mode in 2..3 && btIn == null) throw IllegalStateException("میکروفون هندزفری در پروفایل مکالمه در دسترس نیست")
+                if (mode == 1) {
+                    // Crucial: do NOT enable communication mode or SCO here.
+                    // Those global routes can silently select the Soundcore microphone.
+                    val bluetoothOutput = outputsBefore.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP }
+                        ?: outputsBefore.firstOrNull { Build.VERSION.SDK_INT >= 31 && it.type == AudioDeviceInfo.TYPE_BLE_HEADSET }
+                        ?: throw IllegalStateException("خروجی بلوتوث A2DP/LE پیدا نشد؛ هندزفری را وصل کن")
+                    phoneIn = createRecorder(MediaRecorder.AudioSource.MIC, inFormat, inBuffer, builtInMic)
+                    phoneOut = createPlayer(AudioAttributes.USAGE_MEDIA, outFormat, outBuffer, bluetoothOutput)
+                    phoneIn.startRecording()
+                    phoneOut.play()
+                    Thread.sleep(180)
+                    verifyRoute("ورودی میکروفون گوشی", phoneIn.routedDevice, builtInMic)
+                    verifyRoute("خروجی هندزفری", phoneOut.routedDevice, bluetoothOutput)
+                } else {
+                    val commDevice = findCommunicationBluetoothDevice()
+                        ?: throw IllegalStateException("مسیر مکالمه بلوتوث HFP/LE برای هندزفری در دسترس نیست")
+                    connectCommunicationDevice(commDevice)
+                    communicationDevice = commDevice
 
-            if (btOut != null && Build.VERSION.SDK_INT >= 31) {
-                if (!manager.setCommunicationDevice(btOut)) throw IllegalStateException("فعال‌سازی مسیر ارتباطی بلوتوث ناموفق بود")
-            } else if (btOut != null) {
-                @Suppress("DEPRECATION")
-                manager.startBluetoothSco()
-                @Suppress("DEPRECATION")
-                manager.isBluetoothScoOn = true
-            }
+                    val inputsAfter = audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS).toList()
+                    val bluetoothInput = inputsAfter.firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                            (Build.VERSION.SDK_INT >= 31 && it.type == AudioDeviceInfo.TYPE_BLE_HEADSET)
+                    } ?: throw IllegalStateException("میکروفون بلوتوث پس از فعال‌سازی HFP در دسترس نشد")
 
-            val minIn = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-            val minOut = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
-            if (minIn <= 0 || minOut <= 0) throw IllegalStateException("Audio buffer unavailable")
-            val bufferIn = maxOf(minIn * 4, 8192)
-            val bufferOut = maxOf(minOut * 4, 8192)
-            val formatIn = AudioFormat.Builder().setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_IN_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build()
-            val formatOut = AudioFormat.Builder().setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build()
-            val speaker = outputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
-                ?: throw IllegalStateException("بلندگوی داخلی گوشی پیدا نشد")
-
-            if (mode == 3) {
-                val phoneMic = inputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }
-                    ?: throw IllegalStateException("میکروفون داخلی گوشی پیدا نشد")
-                val phoneInput = AudioRecord.Builder()
-                    .setAudioSource(MediaRecorder.AudioSource.MIC)
-                    .setAudioFormat(formatIn).setBufferSizeInBytes(bufferIn).build()
-                val headsetInput = AudioRecord.Builder()
-                    .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
-                    .setAudioFormat(formatIn).setBufferSizeInBytes(bufferIn).build()
-                val phoneOutput = AudioTrack.Builder()
-                    .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
-                    .setAudioFormat(formatOut).setBufferSizeInBytes(bufferOut).setTransferMode(AudioTrack.MODE_STREAM).build()
-                val headsetOutput = AudioTrack.Builder()
-                    .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
-                    .setAudioFormat(formatOut).setBufferSizeInBytes(bufferOut).setTransferMode(AudioTrack.MODE_STREAM).build()
-                val ok = phoneInput.setPreferredDevice(phoneMic) &&
-                    headsetInput.setPreferredDevice(btIn) &&
-                    phoneOutput.setPreferredDevice(speaker) &&
-                    headsetOutput.setPreferredDevice(btOut)
-                if (!ok || phoneInput.state != AudioRecord.STATE_INITIALIZED ||
-                    headsetInput.state != AudioRecord.STATE_INITIALIZED ||
-                    phoneOutput.state != AudioTrack.STATE_INITIALIZED ||
-                    headsetOutput.state != AudioTrack.STATE_INITIALIZED) {
-                    phoneInput.release(); headsetInput.release(); phoneOutput.release(); headsetOutput.release()
-                    throw IllegalStateException("اندروید این گوشی اجازه مسیریابی هم‌زمان میکروفون گوشی، میکروفون هندزفری و دو خروجی را نداد")
-                }
-                recorder = phoneInput
-                headsetRecorder = headsetInput
-                player = phoneOutput
-                headsetPlayer = headsetOutput
-                try {
-                    if (AcousticEchoCanceler.isAvailable()) {
-                        echoCanceler = AcousticEchoCanceler.create(phoneInput.audioSessionId)?.apply { enabled = true }
+                    if (mode == 2) {
+                        headsetIn = createRecorder(MediaRecorder.AudioSource.VOICE_COMMUNICATION, inFormat, inBuffer, bluetoothInput)
+                        phoneOut = createPlayer(AudioAttributes.USAGE_MEDIA, outFormat, outBuffer, speaker)
+                        headsetIn.startRecording()
+                        phoneOut.play()
+                        Thread.sleep(180)
+                        verifyRoute("ورودی میکروفون هندزفری", headsetIn.routedDevice, bluetoothInput)
+                        verifyRoute("خروجی بلندگوی گوشی", phoneOut.routedDevice, speaker)
+                    } else {
+                        phoneIn = createRecorder(MediaRecorder.AudioSource.VOICE_COMMUNICATION, inFormat, inBuffer, builtInMic)
+                        headsetIn = createRecorder(MediaRecorder.AudioSource.VOICE_COMMUNICATION, inFormat, inBuffer, bluetoothInput)
+                        phoneOut = createPlayer(AudioAttributes.USAGE_MEDIA, outFormat, outBuffer, speaker)
+                        headsetOut = createPlayer(AudioAttributes.USAGE_VOICE_COMMUNICATION, outFormat, outBuffer, commDevice)
+                        phoneIn.startRecording()
+                        headsetIn.startRecording()
+                        phoneOut.play()
+                        headsetOut.play()
+                        try {
+                            if (AcousticEchoCanceler.isAvailable()) {
+                                echoCanceler = AcousticEchoCanceler.create(phoneIn.audioSessionId)?.apply { enabled = true }
+                            }
+                        } catch (_: Exception) {}
+                        Thread.sleep(220)
+                        verifyRoute("ورودی میکروفون گوشی", phoneIn.routedDevice, builtInMic)
+                        verifyRoute("ورودی میکروفون هندزفری", headsetIn.routedDevice, bluetoothInput)
+                        verifyRoute("خروجی بلندگوی گوشی", phoneOut.routedDevice, speaker)
+                        verifyRoute("خروجی هندزفری", headsetOut.routedDevice, commDevice)
                     }
-                } catch (_: Exception) {}
-                phoneInput.startRecording()
-                headsetInput.startRecording()
-                phoneOutput.play()
-                headsetOutput.play()
-            } else {
-                val input = AudioRecord.Builder()
-                    .setAudioSource(if (mode == 2) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.MIC)
-                    .setAudioFormat(formatIn).setBufferSizeInBytes(bufferIn).build()
-                val preferredInput = if (mode == 2) btIn else inputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }
-                if (preferredInput == null || !input.setPreferredDevice(preferredInput)) {
-                    input.release()
-                    throw IllegalStateException(if (mode == 2) "انتخاب میکروفون هندزفری توسط اندروید رد شد" else "انتخاب میکروفون داخلی گوشی ناموفق بود")
                 }
-                val output = AudioTrack.Builder()
-                    .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
-                    .setAudioFormat(formatOut).setBufferSizeInBytes(bufferOut).setTransferMode(AudioTrack.MODE_STREAM).build()
-                val target = if (mode == 1) btOut else speaker
-                if (!output.setPreferredDevice(target)) {
-                    input.release(); output.release()
-                    throw IllegalStateException("انتخاب خروجی صوتی ناموفق بود")
-                }
-                if (input.state != AudioRecord.STATE_INITIALIZED || output.state != AudioTrack.STATE_INITIALIZED) {
-                    input.release(); output.release()
-                    throw IllegalStateException("راه‌اندازی دستگاه صوتی ناموفق بود")
-                }
-                recorder = input
-                player = output
-                input.startRecording()
-                output.play()
-            }
 
-            running = true
-            paused = false
-            failureHandling = false
-            restartAttempts = 0
-            val pm = getSystemService(POWER_SERVICE) as PowerManager
-            if (wakeLock == null) wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "VoiceMorph::AudioMonitor")
-            if (wakeLock?.isHeld != true) wakeLock?.acquire()
-            updatePlaybackState()
-            notifyStatus(when (mode) {
-                1 -> "فعال: میکروفون گوشی → هندزفری"
-                2 -> "فعال: میکروفون هندزفری → بلندگوی گوشی"
-                else -> "اینترکام دوطرفه فعال؛ هر دو مسیر هم‌زمان"
-            })
-            if (mode == 3) {
-                val phoneIn = recorder!!
-                val headsetIn = headsetRecorder!!
-                val phoneOut = player!!
-                val headsetOut = headsetPlayer!!
-                thread(name = "VoiceMorphPhoneToHeadset", isDaemon = true) { intercomLoop(phoneIn, headsetOut, true) }
-                thread(name = "VoiceMorphHeadsetToPhone", isDaemon = true) { intercomLoop(headsetIn, phoneOut, false) }
-            } else {
-                thread(name = "VoiceMorphAudio", isDaemon = true) { audioLoop(recorder!!, player!!) }
+                phoneRecorder = phoneIn
+                headsetRecorder = headsetIn
+                phonePlayer = phoneOut
+                headsetPlayer = headsetOut
+                running = true
+                paused = false
+                val pm = getSystemService(POWER_SERVICE) as PowerManager
+                if (wakeLock == null) wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "VoiceMorph::LiveAudio")
+                if (wakeLock?.isHeld != true) wakeLock?.acquire()
+                updatePlaybackState()
+                val status = when (mode) {
+                    1 -> "حالت ۱ فعال: میکروفون گوشی ← هندزفری"
+                    2 -> "حالت ۲ فعال: میکروفون هندزفری ← بلندگوی گوشی"
+                    else -> "حالت ۳ فعال: اینترکام دوطرفه هم‌زمان"
+                }
+                saveStatus(status)
+
+                if (mode == 3) {
+                    val a = phoneRecorder!!
+                    val b = headsetRecorder!!
+                    val c = phonePlayer!!
+                    val d = headsetPlayer!!
+                    thread(name = "VoiceMorphPhoneToHeadset", isDaemon = true) { audioLoop(a, d, true, token) }
+                    thread(name = "VoiceMorphHeadsetToPhone", isDaemon = true) { audioLoop(b, c, false, token) }
+                } else {
+                    val input = phoneRecorder ?: headsetRecorder!!
+                    val output = phonePlayer ?: headsetPlayer!!
+                    thread(name = "VoiceMorphSingleRoute", isDaemon = true) { audioLoop(input, output, true, token) }
+                }
+            } catch (e: Exception) {
+                try { phoneIn?.stop() } catch (_: Exception) {}
+                try { headsetIn?.stop() } catch (_: Exception) {}
+                try { phoneOut?.stop() } catch (_: Exception) {}
+                try { headsetOut?.stop() } catch (_: Exception) {}
+                try { phoneIn?.release() } catch (_: Exception) {}
+                try { headsetIn?.release() } catch (_: Exception) {}
+                try { phoneOut?.release() } catch (_: Exception) {}
+                try { headsetOut?.release() } catch (_: Exception) {}
+                cleanupRouting()
+                running = false
+                saveStatus("شروع ناموفق: " + (e.message ?: "خطای مسیر صوتی"))
+                main.post {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
             }
-        } catch (e: Exception) {
-            notifyStatus("شروع ناموفق: ${e.message ?: "مسیر صوتی در دسترس نیست"}")
-            stopAudio()
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
         }
     }
 
-    private fun audioLoop(input: AudioRecord, output: AudioTrack) {
-        Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
-        val src = ShortArray(1024)
-        while (running && recorder === input) {
-            if (paused) { try { Thread.sleep(35) } catch (_: InterruptedException) {}; continue }
-            val n = input.read(src, 0, src.size, AudioRecord.READ_BLOCKING)
-            if (n > 0) {
-                if (recording) writeRecording(src, n)
-                val written = output.write(src, 0, n, AudioTrack.WRITE_BLOCKING)
-                if (written < 0) { handleAudioFailure(); return }
-            } else if (n < 0) { handleAudioFailure(); return }
+    private fun createRecorder(source: Int, format: AudioFormat, buffer: Int, device: AudioDeviceInfo): AudioRecord {
+        val recorder = AudioRecord.Builder().setAudioSource(source)
+            .setAudioFormat(format).setBufferSizeInBytes(buffer).build()
+        if (recorder.state != AudioRecord.STATE_INITIALIZED || !recorder.setPreferredDevice(device)) {
+            recorder.release()
+            throw IllegalStateException("انتخاب ورودی " + device.productName + " ناموفق بود")
+        }
+        return recorder
+    }
+
+    private fun createPlayer(usage: Int, format: AudioFormat, buffer: Int, device: AudioDeviceInfo): AudioTrack {
+        val attributes = AudioAttributes.Builder().setUsage(usage)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
+        val player = AudioTrack.Builder().setAudioAttributes(attributes)
+            .setAudioFormat(format).setBufferSizeInBytes(buffer)
+            .setTransferMode(AudioTrack.MODE_STREAM).build()
+        if (player.state != AudioTrack.STATE_INITIALIZED || !player.setPreferredDevice(device)) {
+            player.release()
+            throw IllegalStateException("انتخاب خروجی " + device.productName + " ناموفق بود")
+        }
+        return player
+    }
+
+    private fun findCommunicationBluetoothDevice(): AudioDeviceInfo? {
+        if (Build.VERSION.SDK_INT >= 31) {
+            return audioManager.availableCommunicationDevices.firstOrNull {
+                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                    it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+            }
+        }
+        return audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull {
+            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
         }
     }
 
-    private fun intercomLoop(input: AudioRecord, output: AudioTrack, recordAmbient: Boolean) {
+    private fun connectCommunicationDevice(device: AudioDeviceInfo) {
+        audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+        if (Build.VERSION.SDK_INT >= 31) {
+            if (!audioManager.setCommunicationDevice(device)) {
+                throw IllegalStateException("اندروید اتصال مسیر مکالمه هندزفری را نپذیرفت")
+            }
+            var connected = false
+            repeat(30) {
+                if (audioManager.communicationDevice?.id == device.id) {
+                    connected = true
+                    return@repeat
+                }
+                Thread.sleep(100)
+            }
+            if (!connected) throw IllegalStateException("اتصال HFP/LE هندزفری در زمان مجاز برقرار نشد")
+        } else {
+            val latch = CountDownLatch(1)
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(context: Context?, intent: Intent?) {
+                    val state = intent?.getIntExtra(AudioManager.EXTRA_SCO_AUDIO_STATE, AudioManager.SCO_AUDIO_STATE_ERROR)
+                    if (state == AudioManager.SCO_AUDIO_STATE_CONNECTED) latch.countDown()
+                }
+            }
+            val filter = IntentFilter(AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED)
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            else registerReceiver(receiver, filter)
+            try {
+                @Suppress("DEPRECATION")
+                audioManager.startBluetoothSco()
+                @Suppress("DEPRECATION")
+                audioManager.isBluetoothScoOn = true
+                if (!latch.await(5, TimeUnit.SECONDS)) {
+                    throw IllegalStateException("اتصال Bluetooth SCO برقرار نشد")
+                }
+            } finally {
+                try { unregisterReceiver(receiver) } catch (_: Exception) {}
+            }
+        }
+    }
+
+    private fun verifyRoute(name: String, actual: AudioDeviceInfo?, expected: AudioDeviceInfo) {
+        if (actual != null && actual.id != expected.id) {
+            throw IllegalStateException(name + " به " + actual.productName + " متصل شد، نه " + expected.productName)
+        }
+    }
+
+    private fun audioLoop(input: AudioRecord, output: AudioTrack, recordThisInput: Boolean, token: Int) {
         Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
-        val samples = ShortArray(1024)
-        while (running && (recorder === input || headsetRecorder === input)) {
-            if (paused) { try { Thread.sleep(35) } catch (_: InterruptedException) {}; continue }
+        val samples = ShortArray(if (currentRate >= 48000) 1024 else 512)
+        while (running && token == generation && (phoneRecorder === input || headsetRecorder === input)) {
             val count = input.read(samples, 0, samples.size, AudioRecord.READ_BLOCKING)
             if (count > 0) {
-                if (recordAmbient && recording) writeRecording(samples, count)
-                val written = output.write(samples, 0, count, AudioTrack.WRITE_BLOCKING)
-                if (written < 0) { handleAudioFailure(); return }
-            } else if (count < 0) { handleAudioFailure(); return }
+                if (!paused) {
+                    if (recordThisInput && recording) writeRecording(samples, count)
+                    val written = output.write(samples, 0, count, AudioTrack.WRITE_BLOCKING)
+                    if (written < 0) {
+                        onAudioFailure(token, "نوشتن روی خروجی صوتی ناموفق بود")
+                        return
+                    }
+                }
+            } else if (count < 0) {
+                onAudioFailure(token, "خواندن میکروفون قطع شد؛ کد " + count)
+                return
+            }
         }
     }
 
-    @Synchronized
-    private fun handleAudioFailure() {
-        if (!running || failureHandling) return
-        failureHandling = true
+    private fun onAudioFailure(token: Int, reason: String) {
         main.post {
-            if (running) {
-                if (restartAttempts < 2) {
-                    restartAttempts++
-                    notifyStatus("مسیر صوتی قطع شد؛ تلاش مجدد ${restartAttempts}/2")
-                    stopAudio()
-                    startAudio()
-                } else {
-                    stopAudio()
-                    notifyStatus("مسیر صوتی قطع ماند؛ برنامه را باز و دوباره شروع کن")
-                }
+            if (token == generation && running) {
+                stopAudio()
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean("was_running", false).apply()
+                saveStatus("صدا متوقف شد: " + reason)
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
             }
-            failureHandling = false
         }
+    }
+
+    private fun toggleRecording() {
+        if (!running) return
+        if (recording) finishRecording() else beginRecording()
+        saveStatus(if (recording) "ضبط WAV فعال است" else "ضبط WAV پایان یافت")
     }
 
     private fun beginRecording() {
         if (!running || recording) return
         try {
-            val dir = File(getExternalFilesDir(null), "VoiceMorph/Recordings")
-            if (!dir.exists() && !dir.mkdirs()) throw IllegalStateException("ساخت پوشه ضبط ناموفق بود")
+            val directory = File(getExternalFilesDir(null), "VoiceMorph/Recordings")
+            if (!directory.exists() && !directory.mkdirs()) throw IllegalStateException("پوشه ضبط ساخته نشد")
             val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-            val file = File(dir, "VoiceMorph_" + stamp + ".wav")
+            val file = File(directory, "VoiceMorph_" + stamp + ".wav")
             recordingFile = RandomAccessFile(file, "rw")
             recordingFile?.setLength(0)
             recordingFile?.write(ByteArray(44))
             recordingBytes = 0L
+            recordingRate = currentRate
             recording = true
-            notifyStatus("در حال ضبط: " + file.name)
         } catch (e: Exception) {
             recording = false
             try { recordingFile?.close() } catch (_: Exception) {}
             recordingFile = null
-            notifyStatus("شروع ضبط ناموفق: " + (e.message ?: "خطا"))
+            saveStatus("شروع ضبط ناموفق: " + (e.message ?: "خطا"))
         }
     }
 
     @Synchronized
     private fun writeRecording(samples: ShortArray, count: Int) {
         val file = recordingFile ?: return
+        if (!recording) return
         try {
             val bytes = ByteArray(count * 2)
             for (i in 0 until count) {
                 val value = samples[i].toInt()
-                bytes[i * 2] = (value and 255).toByte()
-                bytes[i * 2 + 1] = ((value shr 8) and 255).toByte()
+                bytes[i * 2] = (value and 0xff).toByte()
+                bytes[i * 2 + 1] = ((value shr 8) and 0xff).toByte()
             }
-            file.write(bytes, 0, bytes.size)
+            file.write(bytes)
             recordingBytes += bytes.size
-        } catch (_: Exception) { finishRecording() }
+        } catch (_: Exception) {
+            finishRecording()
+        }
     }
 
     @Synchronized
@@ -384,92 +542,119 @@ class AudioMonitorService : Service() {
         val file = recordingFile ?: run { recording = false; return }
         recording = false
         try {
-            file.seek(0)
-            val dataSize = recordingBytes.toInt()
-            val header = java.nio.ByteBuffer.allocate(44).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            val dataSize = recordingBytes.coerceAtMost(Int.MAX_VALUE.toLong() - 36).toInt()
+            val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
             header.put("RIFF".toByteArray(Charsets.US_ASCII))
             header.putInt(36 + dataSize)
             header.put("WAVE".toByteArray(Charsets.US_ASCII))
             header.put("fmt ".toByteArray(Charsets.US_ASCII))
-            header.putInt(16); header.putShort(1.toShort()); header.putShort(1.toShort())
-            header.putInt(rate); header.putInt(rate * 2); header.putShort(2.toShort()); header.putShort(16.toShort())
-            header.put("data".toByteArray(Charsets.US_ASCII)); header.putInt(dataSize)
+            header.putInt(16)
+            header.putShort(1.toShort())
+            header.putShort(1.toShort())
+            header.putInt(recordingRate)
+            header.putInt(recordingRate * 2)
+            header.putShort(2.toShort())
+            header.putShort(16.toShort())
+            header.put("data".toByteArray(Charsets.US_ASCII))
+            header.putInt(dataSize)
+            file.seek(0)
             file.write(header.array())
             file.close()
-            notifyStatus("ضبط ذخیره شد؛ پوشه VoiceMorph/Recordings در فایل‌های برنامه")
         } catch (e: Exception) {
             try { file.close() } catch (_: Exception) {}
-            notifyStatus("ذخیره ضبط ناموفق: " + (e.message ?: "خطا"))
-        } finally { recordingFile = null; recordingBytes = 0L }
+            saveStatus("ذخیره WAV ناموفق: " + (e.message ?: "خطا"))
+        } finally {
+            recordingFile = null
+            recordingBytes = 0L
+        }
     }
 
     private fun switchMode() {
         if (!running) return
         if (recording) finishRecording()
-        stopAudio()
         mode = when (mode) { 1 -> 2; 2 -> 3; else -> 1 }
-        startAudio()
+        stopAudio()
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putInt("mode", mode).putBoolean("was_running", true).apply()
+        startForegroundCompat(buildNotification("تغییر به حالت " + mode))
+        startAudioAsync()
     }
 
     private fun pauseAudio() {
         if (!running || paused) return
         paused = true
-        try { player?.pause() } catch (_: Exception) {}
+        try { phonePlayer?.pause() } catch (_: Exception) {}
         try { headsetPlayer?.pause() } catch (_: Exception) {}
         updatePlaybackState()
-        notifyStatus("مکث شده · با دکمه پخش هندزفری ادامه بده")
+        saveStatus("مکث شده")
     }
 
     private fun resumeAudio() {
         if (!running || !paused) return
         paused = false
-        try { player?.play() } catch (_: Exception) {}
+        try { phonePlayer?.play() } catch (_: Exception) {}
         try { headsetPlayer?.play() } catch (_: Exception) {}
         updatePlaybackState()
-        notifyStatus("پخش زنده فعال است")
+        saveStatus("پخش زنده فعال است")
     }
 
     private fun updatePlaybackState() {
         val state = if (!running) PlaybackState.STATE_STOPPED else if (paused) PlaybackState.STATE_PAUSED else PlaybackState.STATE_PLAYING
-        mediaSession?.setPlaybackState(PlaybackState.Builder()
-            .setActions(PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_STOP)
-            .setState(state, 0L, 1f).build())
+        mediaSession?.setPlaybackState(
+            PlaybackState.Builder()
+                .setActions(PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_STOP)
+                .setState(state, 0L, 1f).build()
+        )
     }
 
     private fun stopFromControl() {
         stopAudio()
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean("was_running", false).apply()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
-    @Synchronized
     private fun stopAudio() {
-        running = false
-        paused = false
-        if (recording) finishRecording()
-        try { recorder?.stop() } catch (_: Exception) {}
-        try { headsetRecorder?.stop() } catch (_: Exception) {}
-        try { player?.pause(); player?.flush(); player?.stop() } catch (_: Exception) {}
-        try { headsetPlayer?.pause(); headsetPlayer?.flush(); headsetPlayer?.stop() } catch (_: Exception) {}
-        try { recorder?.release() } catch (_: Exception) {}
-        try { headsetRecorder?.release() } catch (_: Exception) {}
-        try { player?.release() } catch (_: Exception) {}
-        try { headsetPlayer?.release() } catch (_: Exception) {}
-        recorder = null
-        headsetRecorder = null
-        try { echoCanceler?.release() } catch (_: Exception) {}
-        echoCanceler = null
-        player = null
-        headsetPlayer = null
-        try { if (wakeLock?.isHeld == true) wakeLock?.release() } catch (_: Exception) {}
+        generation += 1
+        synchronized(lock) {
+            running = false
+            paused = false
+            if (recording) finishRecording()
+            try { phoneRecorder?.stop() } catch (_: Exception) {}
+            try { headsetRecorder?.stop() } catch (_: Exception) {}
+            try { phonePlayer?.pause(); phonePlayer?.stop() } catch (_: Exception) {}
+            try { headsetPlayer?.pause(); headsetPlayer?.stop() } catch (_: Exception) {}
+            try { phoneRecorder?.release() } catch (_: Exception) {}
+            try { headsetRecorder?.release() } catch (_: Exception) {}
+            try { phonePlayer?.release() } catch (_: Exception) {}
+            try { headsetPlayer?.release() } catch (_: Exception) {}
+            phoneRecorder = null
+            headsetRecorder = null
+            phonePlayer = null
+            headsetPlayer = null
+            try { echoCanceler?.release() } catch (_: Exception) {}
+            echoCanceler = null
+            try { if (wakeLock?.isHeld == true) wakeLock?.release() } catch (_: Exception) {}
+            cleanupRouting()
+            updatePlaybackState()
+        }
+    }
+
+    private fun cleanupRouting() {
         try {
-            if (Build.VERSION.SDK_INT >= 31) manager.clearCommunicationDevice()
-            @Suppress("DEPRECATION") manager.stopBluetoothSco()
-            @Suppress("DEPRECATION") manager.isBluetoothScoOn = false
-            @Suppress("DEPRECATION") manager.isSpeakerphoneOn = false
-            manager.mode = AudioManager.MODE_NORMAL
+            if (Build.VERSION.SDK_INT >= 31) audioManager.clearCommunicationDevice()
+            @Suppress("DEPRECATION")
+            audioManager.stopBluetoothSco()
+            @Suppress("DEPRECATION")
+            audioManager.isBluetoothScoOn = false
+            audioManager.mode = previousAudioMode
         } catch (_: Exception) {}
-        updatePlaybackState()
+        communicationDevice = null
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Deliberately keep the user-started foreground audio service alive when
+        // the launcher task is swiped away. The notification remains the control surface.
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
