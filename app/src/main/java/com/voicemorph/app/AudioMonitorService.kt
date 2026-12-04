@@ -24,6 +24,7 @@ class AudioMonitorService : Service() {
         const val ACTION_START = "com.voicemorph.app.START_MONITOR"
         const val ACTION_STOP = "com.voicemorph.app.STOP_MONITOR"
         const val ACTION_RECORD_TOGGLE = "com.voicemorph.app.RECORD_TOGGLE"
+        const val ACTION_PAUSE_TOGGLE = "com.voicemorph.app.PAUSE_TOGGLE"
         const val EXTRA_MODE = "audio_mode"
         private const val CHANNEL = "voicemorph_monitor"
         private const val NOTIFICATION_ID = 4102
@@ -117,9 +118,12 @@ class AudioMonitorService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_RECORD_TOGGLE -> { if (running) { if (recording) finishRecording() else beginRecording() } else notifyStatus("ابتدا شنیدن زنده را شروع کن") }
+            ACTION_PAUSE_TOGGLE -> { if (running) { if (paused) resumeAudio() else pauseAudio() } }
             ACTION_START -> {
-                if (running) return START_STICKY
-                mode = intent.getIntExtra(EXTRA_MODE, 1)
+                val requestedMode = intent.getIntExtra(EXTRA_MODE, 1).coerceIn(1, 3)
+                if (running && requestedMode == mode) return START_STICKY
+                if (running) stopAudio()
+                mode = requestedMode
                 val title = when (mode) { 1 -> "Phone microphone → headset"; 2 -> "Headset microphone → phone speaker"; else -> "Two-way hands-free intercom" }
                 startForegroundCompat(notification("Starting: $title"))
                 startAudio()
@@ -136,13 +140,19 @@ class AudioMonitorService : Service() {
 
     private fun notification(message: String): Notification {
         val stop = Intent(this, AudioMonitorService::class.java).setAction(ACTION_STOP)
-        val pending = PendingIntent.getService(this, 7, stop, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val pause = Intent(this, AudioMonitorService::class.java).setAction(ACTION_PAUSE_TOGGLE)
+        val stopPending = PendingIntent.getService(this, 7, stop, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val pausePending = PendingIntent.getService(this, 8, pause, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val open = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        val openPending = PendingIntent.getActivity(this, 9, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle("VoiceMorph · Live audio")
             .setContentText(message)
+            .setContentIntent(openPending)
             .setOngoing(true)
-            .addAction(Notification.Action.Builder(null, "Stop", pending).build())
+            .addAction(Notification.Action.Builder(null, if (paused) "ادامه" else "مکث", pausePending).build())
+            .addAction(Notification.Action.Builder(null, "توقف", stopPending).build())
             .build()
     }
 
@@ -231,9 +241,10 @@ class AudioMonitorService : Service() {
                 val input = AudioRecord.Builder()
                     .setAudioSource(if (mode == 2) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.MIC)
                     .setAudioFormat(formatIn).setBufferSizeInBytes(bufferIn).build()
-                if (mode == 2 && !input.setPreferredDevice(btIn)) {
+                val preferredInput = if (mode == 2) btIn else inputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }
+                if (preferredInput == null || !input.setPreferredDevice(preferredInput)) {
                     input.release()
-                    throw IllegalStateException("انتخاب میکروفون هندزفری توسط اندروید رد شد")
+                    throw IllegalStateException(if (mode == 2) "انتخاب میکروفون هندزفری توسط اندروید رد شد" else "انتخاب میکروفون داخلی گوشی ناموفق بود")
                 }
                 val output = AudioTrack.Builder()
                     .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
@@ -287,7 +298,7 @@ class AudioMonitorService : Service() {
     private fun audioLoop(input: AudioRecord, output: AudioTrack) {
         Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
         val src = ShortArray(1024)
-        while (running) {
+        while (running && recorder === input) {
             if (paused) { try { Thread.sleep(35) } catch (_: InterruptedException) {}; continue }
             val n = input.read(src, 0, src.size, AudioRecord.READ_BLOCKING)
             if (n > 0) {
@@ -301,7 +312,7 @@ class AudioMonitorService : Service() {
     private fun intercomLoop(input: AudioRecord, output: AudioTrack, recordAmbient: Boolean) {
         Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
         val samples = ShortArray(1024)
-        while (running) {
+        while (running && (recorder === input || headsetRecorder === input)) {
             if (paused) { try { Thread.sleep(35) } catch (_: InterruptedException) {}; continue }
             val count = input.read(samples, 0, samples.size, AudioRecord.READ_BLOCKING)
             if (count > 0) {
