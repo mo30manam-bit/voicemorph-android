@@ -19,6 +19,6 @@
         <service
             android:name=".AudioMonitorService"
             android:exported="false"
-            android:foregroundServiceType="microphone" />
+            android:foregroundServiceType="microphone|connectedDevice" />
     </application>
 </manifest>
