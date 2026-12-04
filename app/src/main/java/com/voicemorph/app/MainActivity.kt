@@ -107,6 +107,19 @@ class MainActivity : Activity() {
         page.addView(label("نکته: اجرای پس‌زمینه با اعلان دائمی و نشانگر میکروفون اندروید انجام می‌شود. اینترکام دوطرفه به پشتیبانی هم‌زمان HFP/SCO و مسیریابی صوتی گوشی وابسته است و ممکن است روی بعضی گوشی‌ها محدود باشد. هنگام استفاده، صدای محیط فقط با اطلاع و رضایت افراد پخش یا ضبط شود.", 12f, 0xffaab7cd.toInt()))
         setContentView(scroll)
         refreshCards()
+        refreshServiceState()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::status.isInitialized) refreshServiceState()
+    }
+
+    private fun refreshServiceState() {
+        val prefs = getSharedPreferences("voicemorph_state", MODE_PRIVATE)
+        status.text = prefs.getString("status", "آماده اجرا") ?: "آماده اجرا"
+        selectedMode = prefs.getInt("mode", selectedMode).coerceIn(1, 3)
+        refreshCards()
     }
 
     private fun requestAndStart() {
@@ -119,8 +132,17 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == 52 && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) launchMonitor()
-        else status.text = "برای شروع، اجازه میکروفون لازم است"
+        if (requestCode == 52) {
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                status.text = "برای شروع، اجازه میکروفون لازم است"
+                return
+            }
+            if (Build.VERSION.SDK_INT >= 31 && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+                status.text = "برای انتخاب مسیر صدای Soundcore، اجازه اتصال بلوتوث را فعال کن"
+                return
+            }
+            launchMonitor()
+        }
     }
 
     private fun launchMonitor() {
