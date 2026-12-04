@@ -158,15 +158,19 @@ class AudioMonitorService : Service() {
             ACTION_STOP -> {
                 stopAudio()
                 getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean("was_running", false).apply()
+                saveStatus("سرویس متوقف شد")
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
             }
             ACTION_RECORD_TOGGLE -> {
-                if (running) toggleRecording() else saveStatus("برای ضبط، ابتدا شنیدن زنده را شروع کن")
+                if (running) toggleRecording() else {
+                    saveStatus("برای ضبط، ابتدا شنیدن زنده را شروع کن")
+                    stopSelf()
+                }
             }
             ACTION_PAUSE_TOGGLE -> {
-                if (running) { if (paused) resumeAudio() else pauseAudio() }
+                if (running) { if (paused) resumeAudio() else pauseAudio() } else stopSelf()
             }
             ACTION_START -> {
                 val requestedMode = intent.getIntExtra(EXTRA_MODE, 1).coerceIn(1, 3)
@@ -258,13 +262,18 @@ class AudioMonitorService : Service() {
                 val speaker = outputsBefore.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
                     ?: throw IllegalStateException("بلندگوی داخلی گوشی شناسایی نشد")
 
-                val sampleRate = if (mode == 1) 48000 else 16000
-                currentRate = sampleRate
-                val inMin = AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-                val outMin = AudioTrack.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
-                if (inMin <= 0 || outMin <= 0) {
-                    throw IllegalStateException("گوشی این نرخ نمونه‌برداری صوتی را پشتیبانی نکرد؛ نرخ=" + sampleRate)
+                var sampleRate = if (mode == 1) 48000 else 16000
+                var inMin = AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+                var outMin = AudioTrack.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
+                if ((inMin <= 0 || outMin <= 0) && mode != 1) {
+                    sampleRate = 8000
+                    inMin = AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+                    outMin = AudioTrack.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
                 }
+                if (inMin <= 0 || outMin <= 0) {
+                    throw IllegalStateException("گوشی نرخ نمونه‌برداری صوتی " + sampleRate + " هرتز را پشتیبانی نکرد")
+                }
+                currentRate = sampleRate
                 val inBuffer = maxOf(inMin * 3, 4096)
                 val outBuffer = maxOf(outMin * 3, 4096)
                 val inFormat = AudioFormat.Builder().setSampleRate(sampleRate)
@@ -420,10 +429,10 @@ class AudioMonitorService : Service() {
                 throw IllegalStateException("اندروید اتصال مسیر مکالمه هندزفری را نپذیرفت")
             }
             var connected = false
-            repeat(30) {
+            for (attempt in 0 until 30) {
                 if (audioManager.communicationDevice?.id == device.id) {
                     connected = true
-                    return@repeat
+                    break
                 }
                 Thread.sleep(100)
             }
@@ -453,7 +462,19 @@ class AudioMonitorService : Service() {
         }
     }
 
-    private fun verifyRoute(name: String, actual: AudioDeviceInfo?, expected: AudioDeviceInfo) {
+    private fun verifyRoute(name: String, initial: AudioDeviceInfo?, expected: AudioDeviceInfo) {
+        var actual = initial
+        for (attempt in 0 until 12) {
+            if (actual?.id == expected.id) return
+            Thread.sleep(100)
+            actual = when (name) {
+                "ورودی میکروفون گوشی", "ورودی میکروفون هندزفری" ->
+                    if (name == "ورودی میکروفون گوشی") phoneRecorder?.routedDevice ?: actual else headsetRecorder?.routedDevice ?: actual
+                "خروجی هندزفری" -> if (mode == 1) phonePlayer?.routedDevice ?: actual else headsetPlayer?.routedDevice ?: actual
+                "خروجی بلندگوی گوشی" -> phonePlayer?.routedDevice ?: actual
+                else -> actual
+            }
+        }
         if (actual != null && actual.id != expected.id) {
             throw IllegalStateException(name + " به " + actual.productName + " متصل شد، نه " + expected.productName)
         }
