@@ -100,6 +100,20 @@ class MainActivity : Activity() {
             setOnClickListener { requestAndStart() }
         }
         page.addView(start, matchWrap())
+        page.addView(space(10))
+        val record = label("●   شروع / پایان ضبط صدا", 15f, Color.WHITE, true).apply {
+            gravity = Gravity.CENTER
+            setPadding(16, 15, 16, 15)
+            background = rounded(0xff9b3f58.toInt(), 14)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                val command = Intent(this@MainActivity, AudioMonitorService::class.java).apply { action = AudioMonitorService.ACTION_RECORD_TOGGLE }
+                try { startService(command); status.text = "درخواست ضبط ارسال شد" }
+                catch (e: Exception) { status.text = "ابتدا شنیدن زنده را شروع کن" }
+            }
+        }
+        page.addView(record, matchWrap())
         page.addView(space(12))
         val stop = label("■   توقف سرویس", 15f, 0xffffb3bd.toInt(), true).apply {
             gravity = Gravity.CENTER
