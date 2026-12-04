@@ -355,9 +355,9 @@ class AudioMonitorService : Service() {
                     else -> "حالت ۳ فعال: اینترکام دوطرفه هم‌زمان"
                 }
                 val routeDetails = when (mode) {
-                    1 -> " | ورودی: " + (phoneIn.routedDevice?.productName ?: "نامشخص") + " | خروجی: " + (phoneOut.routedDevice?.productName ?: "نامشخص")
-                    2 -> " | ورودی: " + (headsetIn.routedDevice?.productName ?: "نامشخص") + " | خروجی: " + (phoneOut.routedDevice?.productName ?: "نامشخص")
-                    else -> " | گوشی: " + (phoneIn.routedDevice?.productName ?: "نامشخص") + " | هندزفری: " + (headsetIn.routedDevice?.productName ?: "نامشخص")
+                    1 -> " | ورودی: " + (phoneIn!!.routedDevice?.productName ?: "نامشخص") + " | خروجی: " + (phoneOut!!.routedDevice?.productName ?: "نامشخص")
+                    2 -> " | ورودی: " + (headsetIn!!.routedDevice?.productName ?: "نامشخص") + " | خروجی: " + (phoneOut!!.routedDevice?.productName ?: "نامشخص")
+                    else -> " | گوشی: " + (phoneIn!!.routedDevice?.productName ?: "نامشخص") + " | هندزفری: " + (headsetIn!!.routedDevice?.productName ?: "نامشخص")
                 }
                 saveStatus(status + routeDetails)
 
