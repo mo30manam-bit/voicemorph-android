@@ -173,7 +173,7 @@ class AudioMonitorService : Service() {
                 if (running) { if (paused) resumeAudio() else pauseAudio() } else stopSelf()
             }
             ACTION_START -> {
-                val requestedMode = intent.getIntExtra(EXTRA_MODE, 1).coerceIn(1, 3)
+                val requestedMode = 1
                 if (running && requestedMode == mode) return START_STICKY
                 mode = requestedMode
                 stopAudio()
@@ -185,7 +185,7 @@ class AudioMonitorService : Service() {
             null -> {
                 val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
                 if (prefs.getBoolean("was_running", false)) {
-                    mode = prefs.getInt("mode", 1).coerceIn(1, 3)
+                    mode = 1
                     startForegroundCompat(buildNotification("بازیابی سرویس صوتی"))
                     startAudioAsync()
                     return START_STICKY
@@ -207,10 +207,8 @@ class AudioMonitorService : Service() {
     private fun buildNotification(message: String): Notification {
         val stopIntent = Intent(this, AudioMonitorService::class.java).setAction(ACTION_STOP)
         val pauseIntent = Intent(this, AudioMonitorService::class.java).setAction(ACTION_PAUSE_TOGGLE)
-        val recordIntent = Intent(this, AudioMonitorService::class.java).setAction(ACTION_RECORD_TOGGLE)
         val stopPending = PendingIntent.getService(this, 71, stopIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val pausePending = PendingIntent.getService(this, 72, pauseIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val recordPending = PendingIntent.getService(this, 73, recordIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val openIntent = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         val openPending = PendingIntent.getActivity(this, 74, openIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val builder = Notification.Builder(this, CHANNEL)
@@ -220,7 +218,6 @@ class AudioMonitorService : Service() {
             .setContentIntent(openPending)
             .setOngoing(true)
             .addAction(Notification.Action.Builder(null, if (paused) "ادامه" else "مکث", pausePending).build())
-            .addAction(Notification.Action.Builder(null, if (recording) "پایان ضبط" else "ضبط WAV", recordPending).build())
             .addAction(Notification.Action.Builder(null, "توقف", stopPending).build())
         if (Build.VERSION.SDK_INT >= 31) builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
         return builder.build()
@@ -231,7 +228,6 @@ class AudioMonitorService : Service() {
             .putString("status", message)
             .putBoolean("running", running)
             .putBoolean("paused", paused)
-            .putBoolean("recording", recording)
             .putInt("mode", mode)
             .apply()
         if (running || message.startsWith("شروع ناموفق")) {
