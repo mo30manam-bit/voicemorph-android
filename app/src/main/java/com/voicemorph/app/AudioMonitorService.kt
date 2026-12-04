@@ -213,7 +213,7 @@ class AudioMonitorService : Service() {
         val openPending = PendingIntent.getActivity(this, 74, openIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val builder = Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentTitle("VoiceMorph · صدای زنده")
+            .setContentTitle("VoiceMorph · حالت ۱")
             .setContentText(message)
             .setContentIntent(openPending)
             .setOngoing(true)
