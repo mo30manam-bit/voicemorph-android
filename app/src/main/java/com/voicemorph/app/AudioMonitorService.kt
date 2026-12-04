@@ -331,9 +331,9 @@ class AudioMonitorService : Service() {
                             }
                         } catch (_: Exception) {}
                         Thread.sleep(220)
-                        verifyRoute("ورودی میکروفون گوشی", phoneIn.routedDevice, builtInMic)
-                        verifyRoute("ورودی میکروفون هندزفری", headsetIn.routedDevice, bluetoothInput)
-                        verifyRoute("خروجی بلندگوی گوشی", phoneOut.routedDevice, speaker)
+                        verifyRoute("ورودی میکروفون گوشی", { phoneIn.routedDevice }, builtInMic)
+                        verifyRoute("ورودی میکروفون هندزفری", { headsetIn.routedDevice }, bluetoothInput)
+                        verifyRoute("خروجی بلندگوی گوشی", { phoneOut.routedDevice }, speaker)
                         verifyRoute("خروجی هندزفری", { headsetOut.routedDevice }, commDevice)
                     }
                 }
