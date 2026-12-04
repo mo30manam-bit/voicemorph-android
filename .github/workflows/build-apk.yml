@@ -1,4 +1,4 @@
-name: Build VoiceMorph APK
+name: Build VoiceMorph APK # two-route foreground audio monitor
 on:
   push:
     branches: [ "main" ]
