@@ -384,8 +384,14 @@ class AudioMonitorService : Service() {
                 try { headsetOut?.release() } catch (_: Exception) {}
                 try { echoCanceler?.release() } catch (_: Exception) {}
                 echoCanceler = null
+                phoneRecorder = null
+                headsetRecorder = null
+                phonePlayer = null
+                headsetPlayer = null
+                try { if (wakeLock?.isHeld == true) wakeLock?.release() } catch (_: Exception) {}
                 cleanupRouting()
                 running = false
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean("was_running", false).apply()
                 saveStatus("شروع ناموفق: " + (e.message ?: "خطای مسیر صوتی"))
                 main.post {
                     stopForeground(STOP_FOREGROUND_REMOVE)
@@ -684,7 +690,9 @@ class AudioMonitorService : Service() {
     }
 
     override fun onDestroy() {
-        stopAudio()
+        if (running || phoneRecorder != null || headsetRecorder != null || phonePlayer != null || headsetPlayer != null || communicationDevice != null) {
+            stopAudio()
+        }
         mediaSession?.isActive = false
         mediaSession?.release()
         mediaSession = null
