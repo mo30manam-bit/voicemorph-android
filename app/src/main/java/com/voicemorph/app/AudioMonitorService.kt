@@ -285,18 +285,22 @@ class AudioMonitorService : Service() {
         }
     }
 
+    @Synchronized
     private fun writeRecording(samples: ShortArray, count: Int) {
         val file = recordingFile ?: return
         try {
+            val bytes = ByteArray(count * 2)
             for (i in 0 until count) {
                 val value = samples[i].toInt()
-                file.write(value and 255)
-                file.write((value shr 8) and 255)
+                bytes[i * 2] = (value and 255).toByte()
+                bytes[i * 2 + 1] = ((value shr 8) and 255).toByte()
             }
-            recordingBytes += count * 2L
+            file.write(bytes, 0, bytes.size)
+            recordingBytes += bytes.size
         } catch (_: Exception) { finishRecording() }
     }
 
+    @Synchronized
     private fun finishRecording() {
         val file = recordingFile ?: run { recording = false; return }
         recording = false
