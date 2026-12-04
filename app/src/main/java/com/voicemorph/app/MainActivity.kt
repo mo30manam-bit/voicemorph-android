@@ -16,16 +16,14 @@ import android.view.ViewGroup
 
 class MainActivity : Activity() {
     private var selectedMode = 1
-    private var selectedEffect = 0
     private lateinit var status: TextView
     private lateinit var modeCards: List<View>
-    private lateinit var effectCards: List<TextView>
 
     private val modes = listOf(
-        "گوشی ← هندزفری" to "میکروفون گوشی، صدای محیط را در Soundcore پخش می‌کند",
-        "هندزفری ← گوشی" to "میکروفون Soundcore، صدای محیط را از اسپیکر گوشی پخش می‌کند"
+        "گوشی ← هندزفری" to "میکروفون گوشی، صدا را در Soundcore پخش می‌کند",
+        "هندزفری ← گوشی" to "میکروفون Soundcore، صدا را از اسپیکر گوشی پخش می‌کند",
+        "حالت بلندگوی بانک" to "میکروفون گوشی، صدا را هم‌زمان از اسپیکر گوشی و هندزفری پخش می‌کند"
     )
-    private val effects = listOf("طبیعی", "زنانه", "مردانه", "جوان", "پیر", "ربات")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -68,28 +66,6 @@ class MainActivity : Activity() {
             card
         }
         page.addView(modesLayout, matchWrap())
-        page.addView(space(10))
-        page.addView(label("افکت صدا", 19f, Color.WHITE, true))
-        page.addView(label("افکت‌های ساده تغییر زیر و بمی؛ اختیاری", 12f, 0xff9ba9c3.toInt()))
-        page.addView(space(8))
-        val effectsGrid = GridLayout(this).apply { columnCount = 3 }
-        effectCards = effects.mapIndexed { index, name ->
-            val card = label(name, 13f, Color.WHITE, true).apply {
-                gravity = Gravity.CENTER
-                setPadding(8, 15, 8, 15)
-                isClickable = true
-                isFocusable = true
-                setOnClickListener { selectedEffect = index; refreshCards() }
-            }
-            effectsGrid.addView(card, GridLayout.LayoutParams().apply {
-                width = 0
-                height = ViewGroup.LayoutParams.WRAP_CONTENT
-                columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
-                setMargins(0, 0, 8, 8)
-            })
-            card
-        }
-        page.addView(effectsGrid, matchWrap())
         page.addView(space(12))
         val start = label("▶   شروع شنیدن زنده", 16f, Color.WHITE, true).apply {
             gravity = Gravity.CENTER
@@ -147,7 +123,6 @@ class MainActivity : Activity() {
         val intent = Intent(this, AudioMonitorService::class.java).apply {
             action = AudioMonitorService.ACTION_START
             putExtra(AudioMonitorService.EXTRA_MODE, selectedMode)
-            putExtra(AudioMonitorService.EXTRA_EFFECT, selectedEffect)
         }
         try {
             if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
@@ -160,7 +135,6 @@ class MainActivity : Activity() {
     private fun refreshCards() {
         if (!::modeCards.isInitialized) return
         modeCards.forEachIndexed { i, v -> v.background = rounded(if (selectedMode == i + 1) 0xff3d3a70.toInt() else 0xff141d30.toInt(), 16) }
-        effectCards.forEachIndexed { i, v -> v.background = rounded(if (selectedEffect == i) 0xff3d3a70.toInt() else 0xff141d30.toInt(), 12) }
     }
     private fun label(t: String, size: Float, color: Int, bold: Boolean = false) = TextView(this).apply {
         text = t; textSize = size; setTextColor(color)
