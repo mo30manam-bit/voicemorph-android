@@ -40,6 +40,10 @@ class AudioMonitorService : Service() {
     private var recordingFile: RandomAccessFile? = null
     private var recordingBytes = 0L
     @Volatile private var recording = false
+    private var pendingTaps = 0
+    private var holdTriggered = false
+    private var tapResolver: Runnable? = null
+    private var holdResolver: Runnable? = null
     private val rate = 48000
 
     override fun onCreate() {
@@ -61,20 +65,36 @@ class AudioMonitorService : Service() {
                 override fun onPause() { pauseAudio() }
                 override fun onStop() { stopFromControl() }
                 override fun onMediaButtonEvent(mediaButtonIntent: Intent): Boolean {
-                    val event = mediaButtonIntent.getParcelableExtra<android.view.KeyEvent>(Intent.EXTRA_KEY_EVENT)
-                    if (event?.action == android.view.KeyEvent.ACTION_DOWN) {
-                        when (event.keyCode) {
-                            android.view.KeyEvent.KEYCODE_HEADSETHOOK,
-                            android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
-                                if (paused) resumeAudio() else pauseAudio()
-                                return true
-                            }
-                            android.view.KeyEvent.KEYCODE_MEDIA_PLAY -> { resumeAudio(); return true }
-                            android.view.KeyEvent.KEYCODE_MEDIA_PAUSE -> { pauseAudio(); return true }
-                            android.view.KeyEvent.KEYCODE_MEDIA_STOP -> { stopFromControl(); return true }
+                    val event = mediaButtonIntent.getParcelableExtra<android.view.KeyEvent>(Intent.EXTRA_KEY_EVENT) ?: return false
+                    val code = event.keyCode
+                    val supported = code == android.view.KeyEvent.KEYCODE_HEADSETHOOK || code == android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || code == android.view.KeyEvent.KEYCODE_MEDIA_PLAY || code == android.view.KeyEvent.KEYCODE_MEDIA_PAUSE || code == android.view.KeyEvent.KEYCODE_MEDIA_NEXT
+                    if (!supported) return super.onMediaButtonEvent(mediaButtonIntent)
+                    if (event.action == android.view.KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                        if (pendingTaps == 2) {
+                            tapResolver?.let { main.removeCallbacks(it) }
+                            holdTriggered = false
+                            holdResolver = Runnable { holdTriggered = true; switchMode(); pendingTaps = 0 }
+                            main.postDelayed(holdResolver!!, 700)
                         }
+                        return true
                     }
-                    return super.onMediaButtonEvent(mediaButtonIntent)
+                    if (event.action == android.view.KeyEvent.ACTION_UP) {
+                        holdResolver?.let { main.removeCallbacks(it) }
+                        holdResolver = null
+                        if (holdTriggered) { holdTriggered = false; return true }
+                        pendingTaps++
+                        tapResolver?.let { main.removeCallbacks(it) }
+                        tapResolver = Runnable {
+                            when (pendingTaps) {
+                                1 -> if (running) { if (paused) resumeAudio() else pauseAudio() }
+                                2 -> if (running) { if (recording) finishRecording() else beginRecording() }
+                            }
+                            pendingTaps = 0
+                        }
+                        main.postDelayed(tapResolver!!, 380)
+                        return true
+                    }
+                    return true
                 }
             })
             isActive = true
@@ -298,6 +318,14 @@ class AudioMonitorService : Service() {
             try { file.close() } catch (_: Exception) {}
             notifyStatus("ذخیره ضبط ناموفق: " + (e.message ?: "خطا"))
         } finally { recordingFile = null; recordingBytes = 0L }
+    }
+
+    private fun switchMode() {
+        if (!running) return
+        if (recording) finishRecording()
+        stopAudio()
+        mode = if (mode == 1) 2 else 1
+        startAudio()
     }
 
     private fun pauseAudio() {
