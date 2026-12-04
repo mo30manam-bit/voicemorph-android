@@ -18,7 +18,7 @@ class MainActivity : Activity() {
     private var selectedMode = 1
     private var selectedEffect = 0
     private lateinit var status: TextView
-    private lateinit var modeCards: List<TextView>
+    private lateinit var modeCards: List<View>
     private lateinit var effectCards: List<TextView>
 
     private val modes = listOf(
