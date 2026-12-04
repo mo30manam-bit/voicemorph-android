@@ -67,6 +67,8 @@ class AudioMonitorService : Service() {
     private var headsetPlayer: AudioTrack? = null
     private var echoCanceler: AcousticEchoCanceler? = null
     private var communicationDevice: AudioDeviceInfo? = null
+    @Volatile private var bluetoothOutputDeviceId: Int? = null
+    private var audioDeviceCallback: AudioDeviceCallback? = null
     private var previousAudioMode = AudioManager.MODE_NORMAL
     private var recordingFile: RandomAccessFile? = null
     private var recordingSourceFile: File? = null
@@ -80,6 +82,23 @@ class AudioMonitorService : Service() {
         previousAudioMode = audioManager.mode
         createNotificationChannel()
         createMediaSession()
+        audioDeviceCallback = object : AudioDeviceCallback() {
+            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
+                val activeId = bluetoothOutputDeviceId ?: return
+                if (removedDevices.any { it.id == activeId } && running && mode == 1) {
+                    main.post {
+                        if (running && mode == 1 && bluetoothOutputDeviceId == activeId) {
+                            stopAudio()
+                            getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean("was_running", false).apply()
+                            saveStatus("اتصال هندزفری قطع شد؛ VoiceMorph فوراً متوقف شد")
+                            stopForeground(STOP_FOREGROUND_REMOVE)
+                            stopSelf()
+                        }
+                    }
+                }
+            }
+        }
+        audioManager.registerAudioDeviceCallback(audioDeviceCallback, main)
     }
 
     private fun createNotificationChannel() {
@@ -262,6 +281,7 @@ class AudioMonitorService : Service() {
                     val bluetoothOutput = outputsBefore.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP }
                         ?: outputsBefore.firstOrNull { Build.VERSION.SDK_INT >= 31 && it.type == AudioDeviceInfo.TYPE_BLE_HEADSET }
                         ?: throw IllegalStateException("خروجی بلوتوث A2DP/LE پیدا نشد؛ هندزفری را وصل کن")
+                    bluetoothOutputDeviceId = bluetoothOutput.id
                     phoneIn = createRecorder(MediaRecorder.AudioSource.MIC, inFormat, inBuffer, builtInMic)
                     phoneOut = createPlayer(AudioAttributes.USAGE_MEDIA, outFormat, outBuffer, bluetoothOutput)
                     phoneIn.startRecording()
@@ -362,6 +382,7 @@ class AudioMonitorService : Service() {
                 headsetPlayer = null
                 try { if (wakeLock?.isHeld == true) wakeLock?.release() } catch (_: Exception) {}
                 cleanupRouting()
+                bluetoothOutputDeviceId = null
                 running = false
                 getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean("was_running", false).apply()
                 saveStatus("شروع ناموفق: " + (e.message ?: "خطای مسیر صوتی"))
@@ -671,6 +692,7 @@ class AudioMonitorService : Service() {
             echoCanceler = null
             try { if (wakeLock?.isHeld == true) wakeLock?.release() } catch (_: Exception) {}
             cleanupRouting()
+            bluetoothOutputDeviceId = null
             updatePlaybackState()
         }
     }
@@ -697,6 +719,8 @@ class AudioMonitorService : Service() {
         if (running || phoneRecorder != null || headsetRecorder != null || phonePlayer != null || headsetPlayer != null || communicationDevice != null) {
             stopAudio()
         }
+        try { audioDeviceCallback?.let { audioManager.unregisterAudioDeviceCallback(it) } } catch (_: Exception) {}
+        audioDeviceCallback = null
         mediaSession?.isActive = false
         mediaSession?.release()
         mediaSession = null
