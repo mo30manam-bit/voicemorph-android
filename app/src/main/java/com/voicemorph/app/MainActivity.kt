@@ -22,7 +22,7 @@ class MainActivity : Activity() {
     private val modes = listOf(
         "گوشی ← هندزفری" to "میکروفون گوشی، صدا را در Soundcore پخش می‌کند",
         "هندزفری ← گوشی" to "میکروفون Soundcore، صدا را از اسپیکر گوشی پخش می‌کند",
-        "حالت بلندگوی بانک" to "میکروفون گوشی، صدا را هم‌زمان از اسپیکر گوشی و هندزفری پخش می‌کند"
+        "اینترکام دوطرفه" to "میکروفون گوشی → هندزفری و میکروفون هندزفری → بلندگوی گوشی؛ هر دو هم‌زمان و بدون نگه‌داشتن دکمه"
     )
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -45,7 +45,7 @@ class MainActivity : Activity() {
         }
         status = label("آماده اجرا", 15f, 0xff64dcb4.toInt(), true)
         statusCard.addView(status)
-        statusCard.addView(label("برای استفاده، هندزفری را وصل کن و یکی از مسیرها را انتخاب کن.", 12f, 0xffaab7cd.toInt()))
+        statusCard.addView(label("برای استفاده، Soundcore را وصل کن و یکی از سه حالت مستقل را انتخاب کن.", 12f, 0xffaab7cd.toInt()))
         page.addView(statusCard, matchWrap())
         page.addView(space(20))
         page.addView(label("مسیر صدا", 19f, Color.WHITE, true))
@@ -100,7 +100,7 @@ class MainActivity : Activity() {
         }
         page.addView(stop, matchWrap())
         page.addView(space(16))
-        page.addView(label("نکته: اجرای صفحه‌خاموش با اعلان دائمی سیستم انجام می‌شود. حالت هندزفری به گوشی به پشتیبانی میکروفون بلوتوث و مسیریابی صوتی گوشی وابسته است. هنگام استفاده، صدای محیط فقط با اطلاع و رضایت افراد ضبط/پخش شود.", 12f, 0xffaab7cd.toInt()))
+        page.addView(label("نکته: اجرای پس‌زمینه با اعلان دائمی و نشانگر میکروفون اندروید انجام می‌شود. اینترکام دوطرفه به پشتیبانی هم‌زمان HFP/SCO و مسیریابی صوتی گوشی وابسته است و ممکن است روی بعضی گوشی‌ها محدود باشد. هنگام استفاده، صدای محیط فقط با اطلاع و رضایت افراد پخش یا ضبط شود.", 12f, 0xffaab7cd.toInt()))
         setContentView(scroll)
         refreshCards()
     }
