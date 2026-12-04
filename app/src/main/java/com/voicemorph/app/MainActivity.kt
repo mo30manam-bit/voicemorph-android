@@ -17,6 +17,7 @@ import android.view.ViewGroup
 class MainActivity : Activity() {
     private var selectedMode = 1
     private lateinit var status: TextView
+    private lateinit var recordButton: Button
     private lateinit var modeCards: List<View>
 
     private val modes = listOf(
@@ -77,19 +78,36 @@ class MainActivity : Activity() {
         }
         page.addView(start, matchWrap())
         page.addView(space(10))
-        val record = label("●   شروع / پایان ضبط صدا", 15f, Color.WHITE, true).apply {
-            gravity = Gravity.CENTER
-            setPadding(16, 15, 16, 15)
-            background = rounded(0xff9b3f58.toInt(), 14)
+        recordButton = Button(this).apply {
+            text = "●   شروع ضبط صدا"
+            textSize = 15f
+            isAllCaps = false
+            isEnabled = true
             isClickable = true
             isFocusable = true
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            minHeight = 58
+            background = rounded(0xff9b3f58.toInt(), 14)
             setOnClickListener {
-                val command = Intent(this@MainActivity, AudioMonitorService::class.java).apply { action = AudioMonitorService.ACTION_RECORD_TOGGLE }
-                try { startService(command); status.text = "درخواست ضبط ارسال شد" }
-                catch (e: Exception) { status.text = "ابتدا شنیدن زنده را شروع کن" }
+                val prefs = getSharedPreferences("voicemorph_state", MODE_PRIVATE)
+                if (!prefs.getBoolean("running", false)) {
+                    status.text = "ابتدا دکمه شروع شنیدن زنده را بزن"
+                    Toast.makeText(this@MainActivity, "ابتدا شنیدن زنده را شروع کن", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                val command = Intent(this@MainActivity, AudioMonitorService::class.java).apply {
+                    action = AudioMonitorService.ACTION_RECORD_TOGGLE
+                }
+                try {
+                    startService(command)
+                    status.text = "فرمان ضبط به سرویس ارسال شد؛ وضعیت را در اعلان بررسی کن"
+                } catch (e: Exception) {
+                    status.text = "ارسال فرمان ضبط ناموفق: " + (e.message ?: "خطای سیستم")
+                }
             }
         }
-        page.addView(record, matchWrap())
+        page.addView(recordButton, matchWrap())
         page.addView(space(12))
         val stop = label("■   توقف سرویس", 15f, 0xffffb3bd.toInt(), true).apply {
             gravity = Gravity.CENTER
@@ -119,6 +137,11 @@ class MainActivity : Activity() {
         val prefs = getSharedPreferences("voicemorph_state", MODE_PRIVATE)
         status.text = prefs.getString("status", "آماده اجرا") ?: "آماده اجرا"
         selectedMode = prefs.getInt("mode", selectedMode).coerceIn(1, 3)
+        if (::recordButton.isInitialized) {
+            val isRecording = prefs.getBoolean("recording", false)
+            recordButton.text = if (isRecording) "■   پایان ضبط صدا" else "●   شروع ضبط صدا"
+            recordButton.background = rounded(if (isRecording) 0xffb05b36.toInt() else 0xff9b3f58.toInt(), 14)
+        }
         refreshCards()
     }
 
