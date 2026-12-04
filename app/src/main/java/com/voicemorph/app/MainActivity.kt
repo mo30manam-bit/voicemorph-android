@@ -96,7 +96,11 @@ class MainActivity : Activity() {
             setPadding(14, 14, 14, 14)
             background = rounded(0xff301d2b.toInt(), 14)
             isClickable = true
-            setOnClickListener { stopService(Intent(this@MainActivity, AudioMonitorService::class.java)); status.text = "درخواست توقف ارسال شد" }
+            setOnClickListener {
+                val command = Intent(this@MainActivity, AudioMonitorService::class.java).apply { action = AudioMonitorService.ACTION_STOP }
+                try { startService(command); status.text = "درخواست توقف سرویس ارسال شد" }
+                catch (e: Exception) { stopService(Intent(this@MainActivity, AudioMonitorService::class.java)); status.text = "درخواست توقف ارسال شد" }
+            }
         }
         page.addView(stop, matchWrap())
         page.addView(space(16))
