@@ -403,6 +403,7 @@ class AudioMonitorService : Service() {
         if (!running || paused) return
         paused = true
         try { player?.pause() } catch (_: Exception) {}
+        try { headsetPlayer?.pause() } catch (_: Exception) {}
         updatePlaybackState()
         notifyStatus("مکث شده · با دکمه پخش هندزفری ادامه بده")
     }
@@ -411,6 +412,7 @@ class AudioMonitorService : Service() {
         if (!running || !paused) return
         paused = false
         try { player?.play() } catch (_: Exception) {}
+        try { headsetPlayer?.play() } catch (_: Exception) {}
         updatePlaybackState()
         notifyStatus("پخش زنده فعال است")
     }
