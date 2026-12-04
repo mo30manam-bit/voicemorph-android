@@ -11,11 +11,17 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.Process
 import kotlin.concurrent.thread
+import java.io.File
+import java.io.RandomAccessFile
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class AudioMonitorService : Service() {
     companion object {
         const val ACTION_START = "com.voicemorph.app.START_MONITOR"
         const val ACTION_STOP = "com.voicemorph.app.STOP_MONITOR"
+        const val ACTION_RECORD_TOGGLE = "com.voicemorph.app.RECORD_TOGGLE"
         const val EXTRA_MODE = "audio_mode"
         const val EXTRA_EFFECT = "audio_effect"
         private const val CHANNEL = "voicemorph_monitor"
@@ -31,6 +37,9 @@ class AudioMonitorService : Service() {
     private val main = Handler(Looper.getMainLooper())
     private var mode = 1
     private var effect = 0
+    private var recordingFile: RandomAccessFile? = null
+    private var recordingBytes = 0L
+    @Volatile private var recording = false
     private val rate = 48000
 
     override fun onCreate() {
@@ -81,6 +90,7 @@ class AudioMonitorService : Service() {
                 stopSelf()
                 return START_NOT_STICKY
             }
+            ACTION_RECORD_TOGGLE -> { if (running) { if (recording) finishRecording() else beginRecording() } else notifyStatus("ابتدا شنیدن زنده را شروع کن") }
             ACTION_START -> {
                 if (running) return START_STICKY
                 mode = intent.getIntExtra(EXTRA_MODE, 1)
@@ -212,6 +222,7 @@ class AudioMonitorService : Service() {
             }
             val n = input.read(src, 0, src.size, AudioRecord.READ_BLOCKING)
             if (n > 0) {
+                if (recording) writeRecording(src, n)
                 for (i in 0 until n) {
                     var x = src[i].toDouble()
                     val gain = when (effect) { 1 -> 1.12; 2 -> 0.94; 3 -> 1.04; 4 -> 0.90; 5 -> 1.0; else -> 1.0 }
