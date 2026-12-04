@@ -284,8 +284,9 @@ class AudioMonitorService : Service() {
                     .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build()
 
                 if (mode == 1) {
-                    // Crucial: do NOT enable communication mode or SCO here.
+                    // Crucial: do NOT enable Bluetooth SCO or communication mode here.
                     // Those global routes can silently select the Soundcore microphone.
+                    audioManager.mode = AudioManager.MODE_NORMAL
                     val bluetoothOutput = outputsBefore.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP }
                         ?: outputsBefore.firstOrNull { Build.VERSION.SDK_INT >= 31 && it.type == AudioDeviceInfo.TYPE_BLE_HEADSET }
                         ?: throw IllegalStateException("خروجی بلوتوث A2DP/LE پیدا نشد؛ هندزفری را وصل کن")
@@ -353,7 +354,12 @@ class AudioMonitorService : Service() {
                     2 -> "حالت ۲ فعال: میکروفون هندزفری ← بلندگوی گوشی"
                     else -> "حالت ۳ فعال: اینترکام دوطرفه هم‌زمان"
                 }
-                saveStatus(status)
+                val routeDetails = when (mode) {
+                    1 -> " | ورودی: " + (phoneIn.routedDevice?.productName ?: "نامشخص") + " | خروجی: " + (phoneOut.routedDevice?.productName ?: "نامشخص")
+                    2 -> " | ورودی: " + (headsetIn.routedDevice?.productName ?: "نامشخص") + " | خروجی: " + (phoneOut.routedDevice?.productName ?: "نامشخص")
+                    else -> " | گوشی: " + (phoneIn.routedDevice?.productName ?: "نامشخص") + " | هندزفری: " + (headsetIn.routedDevice?.productName ?: "نامشخص")
+                }
+                saveStatus(status + routeDetails)
 
                 if (mode == 3) {
                     val a = phoneRecorder!!
@@ -376,6 +382,8 @@ class AudioMonitorService : Service() {
                 try { headsetIn?.release() } catch (_: Exception) {}
                 try { phoneOut?.release() } catch (_: Exception) {}
                 try { headsetOut?.release() } catch (_: Exception) {}
+                try { echoCanceler?.release() } catch (_: Exception) {}
+                echoCanceler = null
                 cleanupRouting()
                 running = false
                 saveStatus("شروع ناموفق: " + (e.message ?: "خطای مسیر صوتی"))
