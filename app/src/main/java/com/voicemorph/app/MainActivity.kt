@@ -73,6 +73,14 @@ class MainActivity : Activity() {
             }
         }
         page.addView(stop, matchWrap())
+        val recordings = label("♫   ضبط‌های من", 16f, Color.WHITE, true).apply {
+            gravity = Gravity.CENTER
+            setPadding(18, 16, 18, 16)
+            background = rounded(0xff176b61.toInt(), 16)
+            isClickable = true
+            setOnClickListener { startActivity(Intent(this@MainActivity, RecordingsActivity::class.java)) }
+        }
+        page.addView(recordings, matchWrap())
         page.addView(space(16))
         page.addView(label("ضبط صدا: هنگام فعال بودن شنیدن زنده، دو بار روی هندزفری لمس کن تا ضبط WAV شروع شود؛ دو بار لمس دوباره، ضبط را متوقف و فایل را ذخیره می‌کند. در تنظیمات پیش‌فرض Soundcore، لمس دوباره گوشی راست یا چپ برای این فرمان قابل استفاده است. این نسخه فقط حالت اول را اجرا می‌کند و نشانگر میکروفون هنگام استفاده فعال خواهد بود.", 12f, 0xffaab7cd.toInt()))
         setContentView(scroll)
