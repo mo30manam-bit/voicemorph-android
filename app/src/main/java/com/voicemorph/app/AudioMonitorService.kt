@@ -294,8 +294,8 @@ class AudioMonitorService : Service() {
                     phoneIn.startRecording()
                     phoneOut.play()
                     Thread.sleep(180)
-                    verifyRoute("ورودی میکروفون گوشی", phoneIn.routedDevice, builtInMic)
-                    verifyRoute("خروجی هندزفری", phoneOut.routedDevice, bluetoothOutput)
+                    verifyRoute("ورودی میکروفون گوشی", { phoneIn.routedDevice }, builtInMic)
+                    verifyRoute("خروجی هندزفری", { phoneOut.routedDevice }, bluetoothOutput)
                 } else {
                     val commDevice = findCommunicationBluetoothDevice()
                         ?: throw IllegalStateException("مسیر مکالمه بلوتوث HFP/LE برای هندزفری در دسترس نیست")
@@ -314,8 +314,8 @@ class AudioMonitorService : Service() {
                         headsetIn.startRecording()
                         phoneOut.play()
                         Thread.sleep(180)
-                        verifyRoute("ورودی میکروفون هندزفری", headsetIn.routedDevice, bluetoothInput)
-                        verifyRoute("خروجی بلندگوی گوشی", phoneOut.routedDevice, speaker)
+                        verifyRoute("ورودی میکروفون هندزفری", { headsetIn.routedDevice }, bluetoothInput)
+                        verifyRoute("خروجی بلندگوی گوشی", { phoneOut.routedDevice }, speaker)
                     } else {
                         phoneIn = createRecorder(MediaRecorder.AudioSource.VOICE_COMMUNICATION, inFormat, inBuffer, builtInMic)
                         headsetIn = createRecorder(MediaRecorder.AudioSource.VOICE_COMMUNICATION, inFormat, inBuffer, bluetoothInput)
@@ -334,7 +334,7 @@ class AudioMonitorService : Service() {
                         verifyRoute("ورودی میکروفون گوشی", phoneIn.routedDevice, builtInMic)
                         verifyRoute("ورودی میکروفون هندزفری", headsetIn.routedDevice, bluetoothInput)
                         verifyRoute("خروجی بلندگوی گوشی", phoneOut.routedDevice, speaker)
-                        verifyRoute("خروجی هندزفری", headsetOut.routedDevice, commDevice)
+                        verifyRoute("خروجی هندزفری", { headsetOut.routedDevice }, commDevice)
                     }
                 }
 
@@ -462,20 +462,17 @@ class AudioMonitorService : Service() {
         }
     }
 
-    private fun verifyRoute(name: String, initial: AudioDeviceInfo?, expected: AudioDeviceInfo) {
-        var actual = initial
-        for (attempt in 0 until 12) {
+    private fun verifyRoute(name: String, routeProvider: () -> AudioDeviceInfo?, expected: AudioDeviceInfo) {
+        var actual: AudioDeviceInfo? = null
+        for (attempt in 0 until 15) {
+            actual = routeProvider()
             if (actual?.id == expected.id) return
             Thread.sleep(100)
-            actual = when (name) {
-                "ورودی میکروفون گوشی", "ورودی میکروفون هندزفری" ->
-                    if (name == "ورودی میکروفون گوشی") phoneRecorder?.routedDevice ?: actual else headsetRecorder?.routedDevice ?: actual
-                "خروجی هندزفری" -> if (mode == 1) phonePlayer?.routedDevice ?: actual else headsetPlayer?.routedDevice ?: actual
-                "خروجی بلندگوی گوشی" -> phonePlayer?.routedDevice ?: actual
-                else -> actual
-            }
         }
-        if (actual != null && actual.id != expected.id) {
+        if (actual == null) {
+            throw IllegalStateException("اندروید مسیر " + name + " را تأیید نکرد؛ اجرای ایمن متوقف شد")
+        }
+        if (actual.id != expected.id) {
             throw IllegalStateException(name + " به " + actual.productName + " متصل شد، نه " + expected.productName)
         }
     }
