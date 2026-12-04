@@ -17,10 +17,41 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
-      - name: Build debug APK
+      - name: Prepare persistent signing key
+        env:
+          VOICE_MORPH_KEYSTORE_BASE64: ${{ secrets.VOICE_MORPH_KEYSTORE_BASE64 }}
+          VOICE_MORPH_STORE_PASSWORD: ${{ secrets.VOICE_MORPH_STORE_PASSWORD }}
+          VOICE_MORPH_KEY_ALIAS: ${{ secrets.VOICE_MORPH_KEY_ALIAS }}
+          VOICE_MORPH_KEY_PASSWORD: ${{ secrets.VOICE_MORPH_KEY_PASSWORD }}
+        run: |
+          if [ -n "$VOICE_MORPH_KEYSTORE_BASE64" ] && [ -n "$VOICE_MORPH_STORE_PASSWORD" ] && [ -n "$VOICE_MORPH_KEY_ALIAS" ] && [ -n "$VOICE_MORPH_KEY_PASSWORD" ]; then
+            echo "$VOICE_MORPH_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/voicemorph-release.jks"
+            echo "VOICE_MORPH_KEYSTORE_FILE=$RUNNER_TEMP/voicemorph-release.jks" >> "$GITHUB_ENV"
+            echo "VOICE_MORPH_SIGNING_READY=true" >> "$GITHUB_ENV"
+            echo "VOICE_MORPH_STORE_PASSWORD=$VOICE_MORPH_STORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "VOICE_MORPH_KEY_ALIAS=$VOICE_MORPH_KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "VOICE_MORPH_KEY_PASSWORD=$VOICE_MORPH_KEY_PASSWORD" >> "$GITHUB_ENV"
+          else
+            echo "VOICE_MORPH_SIGNING_READY=false" >> "$GITHUB_ENV"
+            echo "::warning::Persistent signing secrets are not configured. Building temporary debug APK."
+          fi
+      - name: Build APK with persistent signature
+        if: env.VOICE_MORPH_SIGNING_READY == 'true'
+        run: gradle --no-daemon assembleRelease
+      - name: Build temporary debug APK
+        if: env.VOICE_MORPH_SIGNING_READY != 'true'
         run: gradle --no-daemon assembleDebug
-      - uses: actions/upload-artifact@v4
+      - name: Upload signed release APK
+        if: env.VOICE_MORPH_SIGNING_READY == 'true'
+        uses: actions/upload-artifact@v4
         with:
-          name: VoiceMorph-debug
+          name: VoiceMorph-release
+          path: app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+      - name: Upload temporary debug APK
+        if: env.VOICE_MORPH_SIGNING_READY != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: VoiceMorph-debug-unsigned-identity
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
