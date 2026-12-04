@@ -57,7 +57,7 @@ class MainActivity : Activity() {
                 setPadding(16, 15, 16, 15)
                 isClickable = true
                 isFocusable = true
-                setOnClickListener { selectedMode = index + 1; refreshCards() }
+                setOnClickListener { selectedMode = index + 1; getSharedPreferences("voicemorph_state", MODE_PRIVATE).edit().putInt("mode", selectedMode).apply(); refreshCards() }
             }
             card.addView(label(pair.first, 16f, Color.WHITE, true))
             card.addView(space(4))
@@ -139,6 +139,10 @@ class MainActivity : Activity() {
             }
             if (Build.VERSION.SDK_INT >= 31 && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
                 status.text = "برای انتخاب مسیر صدای Soundcore، اجازه اتصال بلوتوث را فعال کن"
+                return
+            }
+            if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                status.text = "برای کنترل سرویس در پس‌زمینه، اجازه اعلان VoiceMorph را فعال کن"
                 return
             }
             launchMonitor()
