@@ -41,6 +41,22 @@ jobs:
       - name: Build temporary debug APK
         if: env.VOICE_MORPH_SIGNING_READY != 'true'
         run: gradle --no-daemon assembleDebug
+      - name: Verify generated APK
+        shell: bash
+        run: |
+          if [ "$VOICE_MORPH_SIGNING_READY" = "true" ]; then
+            APK="app/build/outputs/apk/release/app-release.apk"
+          else
+            APK="app/build/outputs/apk/debug/app-debug.apk"
+          fi
+          test -s "$APK"
+          AAPT="$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -n 1)"
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          test -x "$AAPT"
+          test -x "$APKSIGNER"
+          "$AAPT" dump badging "$APK" | grep -q "package: name='com.voicemorph.app'"
+          "$APKSIGNER" verify --verbose "$APK"
+          sha256sum "$APK"
       - name: Upload signed release APK
         if: env.VOICE_MORPH_SIGNING_READY == 'true'
         uses: actions/upload-artifact@v4
