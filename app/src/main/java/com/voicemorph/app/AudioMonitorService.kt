@@ -161,7 +161,7 @@ class AudioMonitorService : Service() {
                 }
             } else outputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
 
-            if ((mode == 1 || mode == 3) && btOut == null) throw IllegalStateException("هندزفری بلوتوث برای خروجی پیدا نشد")
+            if (mode == 1 && btOut == null) throw IllegalStateException("هندزفری بلوتوث برای خروجی پیدا نشد")
             if (mode == 2 && btIn == null) throw IllegalStateException("میکروفون هندزفری در اندروید در دسترس نیست")
 
             if (mode != 3 && btOut != null && Build.VERSION.SDK_INT >= 31) {
@@ -248,7 +248,6 @@ class AudioMonitorService : Service() {
             secondOutput?.play()
             running = true
             paused = false
-            restartAttempts = 0
             val pm = getSystemService(POWER_SERVICE) as PowerManager
             if (wakeLock == null) wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "VoiceMorph::AudioMonitor")
             if (wakeLock?.isHeld != true) wakeLock?.acquire()
