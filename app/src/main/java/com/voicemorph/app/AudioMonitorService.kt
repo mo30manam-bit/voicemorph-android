@@ -244,6 +244,62 @@ class AudioMonitorService : Service() {
         }
     }
 
+    private fun beginRecording() {
+        if (!running || recording) return
+        try {
+            val dir = File(getExternalFilesDir(null), "VoiceMorph/Recordings")
+            if (!dir.exists() && !dir.mkdirs()) throw IllegalStateException("ساخت پوشه ضبط ناموفق بود")
+            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+            val file = File(dir, "VoiceMorph_" + stamp + ".wav")
+            recordingFile = RandomAccessFile(file, "rw")
+            recordingFile?.setLength(0)
+            recordingFile?.write(ByteArray(44))
+            recordingBytes = 0L
+            recording = true
+            notifyStatus("در حال ضبط: " + file.name)
+        } catch (e: Exception) {
+            recording = false
+            try { recordingFile?.close() } catch (_: Exception) {}
+            recordingFile = null
+            notifyStatus("شروع ضبط ناموفق: " + (e.message ?: "خطا"))
+        }
+    }
+
+    private fun writeRecording(samples: ShortArray, count: Int) {
+        val file = recordingFile ?: return
+        try {
+            for (i in 0 until count) {
+                val value = samples[i].toInt()
+                file.write(value and 255)
+                file.write((value shr 8) and 255)
+            }
+            recordingBytes += count * 2L
+        } catch (_: Exception) { finishRecording() }
+    }
+
+    private fun finishRecording() {
+        val file = recordingFile ?: run { recording = false; return }
+        recording = false
+        try {
+            file.seek(0)
+            val dataSize = recordingBytes.toInt()
+            val header = java.nio.ByteBuffer.allocate(44).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            header.put("RIFF".toByteArray(Charsets.US_ASCII))
+            header.putInt(36 + dataSize)
+            header.put("WAVE".toByteArray(Charsets.US_ASCII))
+            header.put("fmt ".toByteArray(Charsets.US_ASCII))
+            header.putInt(16); header.putShort(1.toShort()); header.putShort(1.toShort())
+            header.putInt(rate); header.putInt(rate * 2); header.putShort(2.toShort()); header.putShort(16.toShort())
+            header.put("data".toByteArray(Charsets.US_ASCII)); header.putInt(dataSize)
+            file.write(header.array())
+            file.close()
+            notifyStatus("ضبط ذخیره شد؛ پوشه VoiceMorph/Recordings در فایل‌های برنامه")
+        } catch (e: Exception) {
+            try { file.close() } catch (_: Exception) {}
+            notifyStatus("ذخیره ضبط ناموفق: " + (e.message ?: "خطا"))
+        } finally { recordingFile = null; recordingBytes = 0L }
+    }
+
     private fun pauseAudio() {
         if (!running || paused) return
         paused = true
@@ -277,6 +333,7 @@ class AudioMonitorService : Service() {
     private fun stopAudio() {
         running = false
         paused = false
+        if (recording) finishRecording()
         try { recorder?.stop() } catch (_: Exception) {}
         try { player?.pause(); player?.flush(); player?.stop() } catch (_: Exception) {}
         try { recorder?.release() } catch (_: Exception) {}
