@@ -69,6 +69,7 @@ class AudioMonitorService : Service() {
     private var communicationDevice: AudioDeviceInfo? = null
     private var previousAudioMode = AudioManager.MODE_NORMAL
     private var recordingFile: RandomAccessFile? = null
+    private var recordingSourceFile: File? = null
     private var recordingBytes = 0L
     private var recordingRate = 48000
     private var currentRate = 48000
@@ -513,6 +514,7 @@ class AudioMonitorService : Service() {
             if (!directory.exists() && !directory.mkdirs()) throw IllegalStateException("پوشه ضبط ساخته نشد")
             val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
             val file = File(directory, "VoiceMorph_" + stamp + ".wav")
+            recordingSourceFile = file
             recordingFile = RandomAccessFile(file, "rw")
             recordingFile?.setLength(0)
             recordingFile?.write(ByteArray(44))
@@ -568,12 +570,13 @@ class AudioMonitorService : Service() {
             file.seek(0)
             file.write(header.array())
             file.close()
-            publishRecordingToMusic(file)
+            recordingSourceFile?.let { publishRecordingToMusic(it) }
         } catch (e: Exception) {
             try { file.close() } catch (_: Exception) {}
             saveStatus("ذخیره WAV ناموفق: " + (e.message ?: "خطا"))
         } finally {
             recordingFile = null
+            recordingSourceFile = null
             recordingBytes = 0L
         }
     }
