@@ -568,12 +568,47 @@ class AudioMonitorService : Service() {
             file.seek(0)
             file.write(header.array())
             file.close()
+            publishRecordingToMusic(file)
         } catch (e: Exception) {
             try { file.close() } catch (_: Exception) {}
             saveStatus("ذخیره WAV ناموفق: " + (e.message ?: "خطا"))
         } finally {
             recordingFile = null
             recordingBytes = 0L
+        }
+    }
+
+
+    private fun publishRecordingToMusic(source: File) {
+        if (!source.exists() || source.length() <= 44L) return
+        try {
+            val values = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.Audio.Media.DISPLAY_NAME, source.name)
+                put(android.provider.MediaStore.Audio.Media.MIME_TYPE, "audio/wav")
+                if (Build.VERSION.SDK_INT >= 29) {
+                    put(android.provider.MediaStore.Audio.Media.RELATIVE_PATH, "Music/VoiceMorph/Recordings")
+                    put(android.provider.MediaStore.Audio.Media.IS_PENDING, 1)
+                }
+            }
+            val uri = contentResolver.insert(android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("ساخت فایل عمومی ناموفق بود")
+            try {
+                contentResolver.openOutputStream(uri, "w")!!.use { output ->
+                    source.inputStream().use { input -> input.copyTo(output) }
+                }
+                if (Build.VERSION.SDK_INT >= 29) {
+                    val ready = android.content.ContentValues().apply {
+                        put(android.provider.MediaStore.Audio.Media.IS_PENDING, 0)
+                    }
+                    contentResolver.update(uri, ready, null, null)
+                }
+                saveStatus("ضبط ذخیره شد: Music/VoiceMorph/Recordings/" + source.name)
+            } catch (e: Exception) {
+                contentResolver.delete(uri, null, null)
+                throw e
+            }
+        } catch (e: Exception) {
+            saveStatus("انتقال به پوشه عمومی ناموفق؛ فایل موقت داخلی باقی ماند: " + (e.message ?: "خطا"))
         }
     }
 
