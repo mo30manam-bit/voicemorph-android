@@ -4,120 +4,248 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.os.Build
-import android.os.Bundle
 import android.graphics.Color
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.view.Gravity
 import android.view.View
 import android.widget.*
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class MainActivity : Activity() {
+    private lateinit var transcript: EditText
     private lateinit var status: TextView
+    private lateinit var language: Spinner
+    private var recognizer: SpeechRecognizer? = null
+    private var listening = false
+    private var restarting = false
+    private var baseText = ""
+    private val handler = Handler(Looper.getMainLooper())
+    private val languages = arrayOf("فارسی", "English")
+    private val languageTags = arrayOf("fa-IR", "en-US")
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.statusBarColor = Color.rgb(9, 13, 25)
         window.navigationBarColor = Color.rgb(9, 13, 25)
+        buildScreen()
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            status.text = "سرویس تشخیص گفتار روی این گوشی در دسترس نیست"
+        }
+    }
+
+    private fun buildScreen() {
         val page = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(22, 24, 22, 28)
+            setPadding(20, 22, 20, 24)
             setBackgroundColor(Color.rgb(9, 13, 25))
         }
         val scroll = ScrollView(this).apply { isFillViewport = true; addView(page) }
-        page.addView(label("VOICEMORPH", 27f, Color.WHITE, true))
-        page.addView(label("مانیتور زنده صدای محیط", 14f, 0xff9ba9c3.toInt()))
+        page.addView(label("VOICE TEXT", 27f, Color.WHITE, true))
+        page.addView(label("تبدیل مکالمه حضوری به متن", 15f, 0xff9ba9c3.toInt()))
         page.addView(space(18))
         val statusCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(16, 14, 16, 14)
-            background = rounded(0xff141d30.toInt(), 18)
+            background = rounded(0xff141d30.toInt(), 16)
         }
-        status = label("آماده اجرا", 15f, 0xff64dcb4.toInt(), true)
+        status = label("آماده شنیدن", 15f, 0xff64dcb4.toInt(), true)
         statusCard.addView(status)
-        statusCard.addView(label("وضعیت اجرای شنیدن زنده", 12f, 0xffaab7cd.toInt()))
+        statusCard.addView(label("فقط متن ذخیره می‌شود؛ هیچ فایل صوتی ضبط یا نگهداری نمی‌شود.", 12f, 0xffaab7cd.toInt()))
         page.addView(statusCard, matchWrap())
-        page.addView(space(20))
-        page.addView(label("حالت فعال", 19f, Color.WHITE, true))
-        page.addView(space(8))
-        val modeCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(16, 16, 16, 16)
-            background = rounded(0xff3d3a70.toInt(), 16)
+        page.addView(space(18))
+        page.addView(label("زبان تشخیص گفتار", 14f, Color.WHITE, true))
+        language = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, languages)
         }
-        modeCard.addView(label("میکروفون گوشی ← هندزفری", 16f, Color.WHITE, true))
-        modeCard.addView(space(5))
-        modeCard.addView(label("صدای محیط از میکروفون داخلی گوشی دریافت و در هندزفری Soundcore پخش می‌شود.", 12f, 0xffaab7cd.toInt()))
-        page.addView(modeCard, matchWrap())
-        page.addView(space(16))
-        val start = label("▶   شروع شنیدن زنده", 16f, Color.WHITE, true).apply {
-            gravity = Gravity.CENTER
-            setPadding(18, 17, 18, 17)
-            background = rounded(0xff5b4ddc.toInt(), 16)
-            isClickable = true
-            isFocusable = true
-            setOnClickListener { requestAndStart() }
-        }
+        page.addView(language, matchWrap())
+        page.addView(space(12))
+        val start = button("●   شروع تبدیل گفتار به متن", 0xff5b4ddc.toInt()) { requestMicAndStart() }
         page.addView(start, matchWrap())
-        page.addView(space(10))
-        val stop = label("■   توقف سرویس", 15f, 0xffffb3bd.toInt(), true).apply {
-            gravity = Gravity.CENTER
+        page.addView(space(8))
+        page.addView(button("■   توقف شنیدن", 0xff873b50.toInt()) { stopListening("شنیدن متوقف شد") }, matchWrap())
+        page.addView(space(18))
+        page.addView(label("متن مکالمه", 18f, Color.WHITE, true))
+        page.addView(space(7))
+        transcript = EditText(this).apply {
+            setTextColor(Color.WHITE)
+            setHintTextColor(0xff8795ad.toInt())
+            hint = "متن تشخیص داده‌شده اینجا نمایش داده می‌شود. می‌توانی آن را ویرایش کنی…"
+            textSize = 16f
+            gravity = Gravity.TOP or Gravity.RIGHT
+            minLines = 10
             setPadding(14, 14, 14, 14)
-            background = rounded(0xff301d2b.toInt(), 14)
-            isClickable = true
-            isFocusable = true
-            setOnClickListener {
-                val command = Intent(this@MainActivity, AudioMonitorService::class.java).apply { action = AudioMonitorService.ACTION_STOP }
-                try { startService(command); status.text = "درخواست توقف سرویس ارسال شد" }
-                catch (e: Exception) { stopService(Intent(this@MainActivity, AudioMonitorService::class.java)); status.text = "درخواست توقف ارسال شد" }
-            }
+            setBackgroundColor(0xff141d30.toInt())
         }
-        page.addView(stop, matchWrap())
-        val recordings = label("♫   ضبط‌های من", 16f, Color.WHITE, true).apply {
-            gravity = Gravity.CENTER
-            setPadding(18, 16, 18, 16)
-            background = rounded(0xff176b61.toInt(), 16)
-            isClickable = true
-            setOnClickListener { startActivity(Intent(this@MainActivity, RecordingsActivity::class.java)) }
-        }
-        page.addView(recordings, matchWrap())
-        page.addView(space(16))
-        page.addView(label("ضبط صدا: هنگام فعال بودن شنیدن زنده، دو بار روی هندزفری لمس کن تا ضبط WAV شروع شود؛ دو بار لمس دوباره، ضبط را متوقف و فایل را ذخیره می‌کند. در تنظیمات پیش‌فرض Soundcore، لمس دوباره گوشی راست یا چپ برای این فرمان قابل استفاده است. این نسخه فقط حالت اول را اجرا می‌کند و نشانگر میکروفون هنگام استفاده فعال خواهد بود.", 12f, 0xffaab7cd.toInt()))
+        page.addView(transcript, LinearLayout.LayoutParams(-1, 0, 1f).apply { height = 340 })
+        page.addView(space(10))
+        page.addView(button("ذخیره به‌صورت فایل TXT", 0xff176b61.toInt()) { saveTranscript() }, matchWrap())
+        page.addView(space(8))
+        page.addView(button("آرشیو متن‌های ذخیره‌شده", 0xff34425d.toInt()) {
+            startActivity(Intent(this, TranscriptsActivity::class.java))
+        }, matchWrap())
+        page.addView(space(14))
+        page.addView(label("نکته: کیفیت و امکان تشخیص آفلاین به سرویس گفتار نصب‌شده روی گوشی و بسته‌های زبان آن بستگی دارد؛ ممکن است اینترنت لازم باشد. زبان فارسی و انگلیسی را جداگانه انتخاب کن.", 12f, 0xffaab7cd.toInt()))
         setContentView(scroll)
-        refreshServiceState()
     }
-    override fun onResume() { super.onResume(); if (::status.isInitialized) refreshServiceState() }
-    private fun refreshServiceState() {
-        val prefs = getSharedPreferences("voicemorph_state", MODE_PRIVATE)
-        status.text = prefs.getString("status", "آماده اجرا") ?: "آماده اجرا"
+
+    private fun requestMicAndStart() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 71)
+        } else startListening()
     }
-    private fun requestAndStart() {
-        val permissions = mutableListOf(Manifest.permission.RECORD_AUDIO)
-        if (Build.VERSION.SDK_INT >= 31) permissions.add(Manifest.permission.BLUETOOTH_CONNECT)
-        if (Build.VERSION.SDK_INT >= 33) permissions.add(Manifest.permission.POST_NOTIFICATIONS)
-        val missing = permissions.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
-        if (missing.isNotEmpty()) requestPermissions(missing.toTypedArray(), 52) else launchMonitor()
-    }
+
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == 52) {
-            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) { status.text = "برای شروع، اجازه میکروفون لازم است"; return }
-            if (Build.VERSION.SDK_INT >= 31 && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) { status.text = "برای انتخاب مسیر صدای Soundcore، اجازه اتصال بلوتوث را فعال کن"; return }
-            if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) { status.text = "برای کنترل سرویس در پس‌زمینه، اجازه اعلان VoiceMorph را فعال کن"; return }
-            launchMonitor()
+        if (requestCode == 71) {
+            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) startListening()
+            else status.text = "برای تبدیل گفتار به متن، اجازه میکروفون لازم است"
         }
     }
-    private fun launchMonitor() {
-        val intent = Intent(this, AudioMonitorService::class.java).apply { action = AudioMonitorService.ACTION_START; putExtra(AudioMonitorService.EXTRA_MODE, 1) }
+
+    private fun startListening() {
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            status.text = "سرویس تشخیص گفتار در دسترس نیست"
+            return
+        }
         try {
-            if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
-            status.text = "درخواست شروع حالت اول ارسال شد"
-        } catch (e: Exception) { status.text = "شروع ناموفق: " + (e.message ?: "محدودیت سیستم") }
+            if (recognizer == null) {
+                recognizer = SpeechRecognizer.createSpeechRecognizer(this).also { speech ->
+                    speech.setRecognitionListener(object : RecognitionListener {
+                        override fun onReadyForSpeech(params: Bundle?) { status.text = "در حال شنیدن مکالمه…" }
+                        override fun onBeginningOfSpeech() { status.text = "صدای گفتار دریافت شد…" }
+                        override fun onRmsChanged(rmsdB: Float) {}
+                        override fun onBufferReceived(buffer: ByteArray?) {}
+                        override fun onEndOfSpeech() { status.text = "در حال پردازش گفتار…" }
+                        override fun onError(error: Int) {
+                            if (!listening) return
+                            if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                                scheduleRestart(350)
+                            } else if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
+                                scheduleRestart(700)
+                            } else {
+                                listening = false
+                                status.text = "تشخیص گفتار متوقف شد (کد خطا: $error)"
+                            }
+                        }
+                        override fun onResults(results: Bundle?) {
+                            val words = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                            if (words.isNotBlank()) {
+                                baseText = joinText(baseText, words)
+                                showTranscript(baseText)
+                            }
+                            if (listening) scheduleRestart(250)
+                        }
+                        override fun onPartialResults(partialResults: Bundle?) {
+                            val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                            if (partial.isNotBlank()) showTranscript(joinText(baseText, partial))
+                        }
+                        override fun onEvent(eventType: Int, params: Bundle?) {}
+                    })
+                }
+            }
+            listening = true
+            baseText = transcript.text.toString()
+            beginRecognition()
+        } catch (e: Exception) {
+            listening = false
+            status.text = "شروع تشخیص ناموفق بود: ${e.message ?: "خطای سرویس"}"
+        }
     }
+
+    private fun beginRecognition() {
+        if (!listening) return
+        try {
+            val tag = languageTags[language.selectedItemPosition.coerceIn(0, 1)]
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, tag)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, tag)
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+                putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
+            }
+            recognizer?.startListening(intent)
+        } catch (e: Exception) {
+            listening = false
+            status.text = "اجرای تشخیص گفتار ناموفق بود: ${e.message ?: "خطا"}"
+        }
+    }
+
+    private fun scheduleRestart(delay: Long) {
+        if (!listening || restarting) return
+        restarting = true
+        handler.postDelayed({
+            restarting = false
+            if (listening) beginRecognition()
+        }, delay)
+    }
+
+    private fun joinText(old: String, next: String): String =
+        if (old.isBlank()) next.trim() else old.trimEnd() + "\n" + next.trim()
+
+    private fun showTranscript(value: String) {
+        transcript.setText(value)
+        transcript.setSelection(transcript.text.length)
+    }
+
+    private fun stopListening(message: String) {
+        listening = false
+        restarting = false
+        handler.removeCallbacksAndMessages(null)
+        try { recognizer?.stopListening() } catch (_: Exception) {}
+        try { recognizer?.cancel() } catch (_: Exception) {}
+        status.text = message
+    }
+
+    private fun saveTranscript() {
+        val body = transcript.text.toString().trim()
+        if (body.isBlank()) {
+            Toast.makeText(this, "متنی برای ذخیره وجود ندارد", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val name = "Conversation_$stamp.txt"
+        try {
+            val uri = TranscriptStore.save(this, name, body)
+            Toast.makeText(this, "فایل متنی ذخیره شد", Toast.LENGTH_LONG).show()
+            status.text = "ذخیره شد: Documents/VoiceMorph/Transcripts"
+        } catch (e: Exception) {
+            status.text = "ذخیره فایل ناموفق بود: ${e.message ?: "خطا"}"
+        }
+    }
+
+    override fun onPause() {
+        if (listening) stopListening("شنیدن با خروج از صفحه متوقف شد")
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        stopListening("آماده شنیدن")
+        try { recognizer?.destroy() } catch (_: Exception) {}
+        recognizer = null
+        super.onDestroy()
+    }
+
     private fun label(t: String, size: Float, color: Int, bold: Boolean = false) = TextView(this).apply {
         text = t; textSize = size; setTextColor(color); if (bold) typeface = Typeface.DEFAULT_BOLD
     }
     private fun space(dp: Int) = View(this).apply { layoutParams = LinearLayout.LayoutParams(1, dp) }
     private fun matchWrap() = LinearLayout.LayoutParams(-1, -2)
-    private fun rounded(color: Int, radius: Int) = GradientDrawable().apply { setColor(color); cornerRadius = radius.toFloat() }
+    private fun rounded(color: Int, radius: Int) = android.graphics.drawable.GradientDrawable().apply {
+        setColor(color); cornerRadius = radius.toFloat()
+    }
+    private fun button(textValue: String, color: Int, action: () -> Unit) = TextView(this).apply {
+        text = textValue; textSize = 15f; typeface = Typeface.DEFAULT_BOLD
+        setTextColor(Color.WHITE); gravity = Gravity.CENTER; setPadding(16, 16, 16, 16)
+        background = rounded(color, 15); isClickable = true; isFocusable = true
+        setOnClickListener { action() }
+    }
 }
