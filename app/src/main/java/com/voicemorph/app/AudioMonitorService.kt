@@ -69,9 +69,15 @@ class AudioMonitorService : Service() {
     private var communicationDevice: AudioDeviceInfo? = null
     @Volatile private var bluetoothOutputDeviceId: Int? = null
     private var audioDeviceCallback: AudioDeviceCallback? = null
-    private var playbackCallback: AudioManager.AudioPlaybackCallback? = null
     private var modeChangedListener: AudioManager.OnModeChangedListener? = null
     private val callbackExecutor = java.util.concurrent.Executor { command -> main.post(command) }
+    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        if (running && (change == AudioManager.AUDIOFOCUS_LOSS ||
+                change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT ||
+                change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK)) {
+            stopForExternalAudio("پخش رسانه یا صدای دیگری آغاز شد")
+        }
+    }
     private var previousAudioMode = AudioManager.MODE_NORMAL
     private var recordingFile: RandomAccessFile? = null
     private var recordingSourceFile: File? = null
@@ -102,22 +108,6 @@ class AudioMonitorService : Service() {
             }
         }
         audioManager.registerAudioDeviceCallback(audioDeviceCallback, main)
-
-        // Stop monitoring whenever another app starts audible media playback.
-        // Ignore VoiceMorph's own AudioTrack so the monitor does not stop itself.
-        if (Build.VERSION.SDK_INT >= 26) {
-            playbackCallback = object : AudioManager.AudioPlaybackCallback() {
-                override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>) {
-                    if (!running) return
-                    val externalPlayback = configs.any {
-                        it.clientUid != Process.myUid() &&
-                            it.playerState == AudioPlaybackConfiguration.PLAYER_STATE_STARTED
-                    }
-                    if (externalPlayback) stopForExternalAudio("رسانه‌ای در برنامه‌ای دیگر در حال پخش است")
-                }
-            }
-            audioManager.registerAudioPlaybackCallback(playbackCallback, main)
-        }
 
         // Android 12+ reports phone/VoIP communication audio modes.
         if (Build.VERSION.SDK_INT >= 31) {
@@ -229,13 +219,9 @@ class AudioMonitorService : Service() {
 
     private fun hasExternalAudioOrCall(): Boolean {
         if (Build.VERSION.SDK_INT >= 31 && audioManager.mode != AudioManager.MODE_NORMAL) return true
-        if (Build.VERSION.SDK_INT >= 26) {
-            return audioManager.activePlaybackConfigurations.any {
-                it.clientUid != Process.myUid() &&
-                    it.playerState == AudioPlaybackConfiguration.PLAYER_STATE_STARTED
-            }
-        }
-        return false
+        // Check before creating our own AudioTrack. During monitoring, audio focus
+        // loss below stops the service when another app begins playback.
+        return audioManager.isMusicActive
     }
 
     private fun stopForExternalAudio(reason: String) {
@@ -336,6 +322,13 @@ class AudioMonitorService : Service() {
                     // Crucial: do NOT enable Bluetooth SCO or communication mode here.
                     // Those global routes can silently select the Soundcore microphone.
                     audioManager.mode = AudioManager.MODE_NORMAL
+                    val focusResult = audioManager.requestAudioFocus(
+                        audioFocusListener, AudioManager.STREAM_MUSIC,
+                        AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+                    )
+                    if (focusResult != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                        throw IllegalStateException("گرفتن اولویت صوتی ناموفق بود")
+                    }
                     val bluetoothOutput = outputsBefore.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP }
                         ?: outputsBefore.firstOrNull { Build.VERSION.SDK_INT >= 31 && it.type == AudioDeviceInfo.TYPE_BLE_HEADSET }
                         ?: throw IllegalStateException("خروجی بلوتوث A2DP/LE پیدا نشد؛ هندزفری را وصل کن")
@@ -756,6 +749,7 @@ class AudioMonitorService : Service() {
     }
 
     private fun cleanupRouting() {
+        try { audioManager.abandonAudioFocus(audioFocusListener) } catch (_: Exception) {}
         try {
             if (Build.VERSION.SDK_INT >= 31) audioManager.clearCommunicationDevice()
             @Suppress("DEPRECATION")
@@ -779,8 +773,6 @@ class AudioMonitorService : Service() {
         }
         try { audioDeviceCallback?.let { audioManager.unregisterAudioDeviceCallback(it) } } catch (_: Exception) {}
         audioDeviceCallback = null
-        try { playbackCallback?.let { audioManager.unregisterAudioPlaybackCallback(it) } } catch (_: Exception) {}
-        playbackCallback = null
         if (Build.VERSION.SDK_INT >= 31) {
             try { modeChangedListener?.let { audioManager.removeOnModeChangedListener(it) } } catch (_: Exception) {}
         }
