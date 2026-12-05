@@ -69,6 +69,9 @@ class AudioMonitorService : Service() {
     private var communicationDevice: AudioDeviceInfo? = null
     @Volatile private var bluetoothOutputDeviceId: Int? = null
     private var audioDeviceCallback: AudioDeviceCallback? = null
+    private var playbackCallback: AudioManager.AudioPlaybackCallback? = null
+    private var modeChangedListener: AudioManager.OnModeChangedListener? = null
+    private val callbackExecutor = java.util.concurrent.Executor { command -> main.post(command) }
     private var previousAudioMode = AudioManager.MODE_NORMAL
     private var recordingFile: RandomAccessFile? = null
     private var recordingSourceFile: File? = null
@@ -99,6 +102,32 @@ class AudioMonitorService : Service() {
             }
         }
         audioManager.registerAudioDeviceCallback(audioDeviceCallback, main)
+
+        // Stop monitoring whenever another app starts audible media playback.
+        // Ignore VoiceMorph's own AudioTrack so the monitor does not stop itself.
+        if (Build.VERSION.SDK_INT >= 26) {
+            playbackCallback = object : AudioManager.AudioPlaybackCallback() {
+                override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>) {
+                    if (!running) return
+                    val externalPlayback = configs.any {
+                        it.clientUid != Process.myUid() &&
+                            it.playerState == AudioPlaybackConfiguration.PLAYER_STATE_STARTED
+                    }
+                    if (externalPlayback) stopForExternalAudio("رسانه‌ای در برنامه‌ای دیگر در حال پخش است")
+                }
+            }
+            audioManager.registerAudioPlaybackCallback(playbackCallback, main)
+        }
+
+        // Android 12+ reports phone/VoIP communication audio modes.
+        if (Build.VERSION.SDK_INT >= 31) {
+            modeChangedListener = AudioManager.OnModeChangedListener { newMode ->
+                if (running && newMode != AudioManager.MODE_NORMAL) {
+                    stopForExternalAudio("تماس یا ارتباط صوتی دیگری آغاز شد")
+                }
+            }
+            audioManager.addOnModeChangedListener(callbackExecutor, modeChangedListener!!)
+        }
     }
 
     private fun createNotificationChannel() {
@@ -168,6 +197,13 @@ class AudioMonitorService : Service() {
                 if (running) { if (paused) resumeAudio() else pauseAudio() } else stopSelf()
             }
             ACTION_START -> {
+                if (hasExternalAudioOrCall()) {
+                    getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean("was_running", false).apply()
+                    saveStatus("VoiceMorph شروع نشد؛ تماس یا پخش رسانه فعال است")
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
                 val requestedMode = 1
                 if (running && requestedMode == mode) return START_STICKY
                 mode = requestedMode
@@ -189,6 +225,28 @@ class AudioMonitorService : Service() {
             }
         }
         return START_STICKY
+    }
+
+    private fun hasExternalAudioOrCall(): Boolean {
+        if (Build.VERSION.SDK_INT >= 31 && audioManager.mode != AudioManager.MODE_NORMAL) return true
+        if (Build.VERSION.SDK_INT >= 26) {
+            return audioManager.activePlaybackConfigurations.any {
+                it.clientUid != Process.myUid() &&
+                    it.playerState == AudioPlaybackConfiguration.PLAYER_STATE_STARTED
+            }
+        }
+        return false
+    }
+
+    private fun stopForExternalAudio(reason: String) {
+        main.post {
+            if (!running) return@post
+            stopAudio()
+            getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean("was_running", false).apply()
+            saveStatus("VoiceMorph متوقف شد: " + reason + "؛ برای شروع دوباره، دستی اجرا کن")
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
     }
 
     private fun startForegroundCompat(notification: Notification) {
@@ -721,6 +779,12 @@ class AudioMonitorService : Service() {
         }
         try { audioDeviceCallback?.let { audioManager.unregisterAudioDeviceCallback(it) } } catch (_: Exception) {}
         audioDeviceCallback = null
+        try { playbackCallback?.let { audioManager.unregisterAudioPlaybackCallback(it) } } catch (_: Exception) {}
+        playbackCallback = null
+        if (Build.VERSION.SDK_INT >= 31) {
+            try { modeChangedListener?.let { audioManager.removeOnModeChangedListener(it) } } catch (_: Exception) {}
+        }
+        modeChangedListener = null
         mediaSession?.isActive = false
         mediaSession?.release()
         mediaSession = null
