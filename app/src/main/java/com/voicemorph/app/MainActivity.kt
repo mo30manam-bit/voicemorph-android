@@ -24,6 +24,8 @@ class MainActivity : Activity() {
     private lateinit var transcript: EditText
     private lateinit var status: TextView
     private lateinit var language: Spinner
+    private lateinit var speechToggle: CheckBox
+    private var speechToTextEnabled = true
     private var recognizer: SpeechRecognizer? = null
     private var listening = false
     private var restarting = false
@@ -68,6 +70,17 @@ class MainActivity : Activity() {
             adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, languages)
         }
         page.addView(language, matchWrap())
+        page.addView(space(8))
+        speechToggle = CheckBox(this).apply {
+            text = "تبدیل گفتار به متن روشن باشد"
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            isChecked = true
+            setSoundEffectsEnabled(false)
+            setOnCheckedChangeListener { _, enabled -> setSpeechRecognitionEnabled(enabled) }
+        }
+        page.addView(speechToggle, matchWrap())
+        page.addView(label("وقتی این گزینه خاموش باشد، پردازش گفتار متوقف می‌شود و متنی تولید نمی‌شود.", 12f, 0xffaab7cd.toInt()))
         page.addView(space(12))
         val start = button("●   شروع تبدیل گفتار به متن", 0xff5b4ddc.toInt()) { requestMicAndStart() }
         page.addView(start, matchWrap())
@@ -121,13 +134,13 @@ class MainActivity : Activity() {
             if (recognizer == null) {
                 recognizer = SpeechRecognizer.createSpeechRecognizer(this).also { speech ->
                     speech.setRecognitionListener(object : RecognitionListener {
-                        override fun onReadyForSpeech(params: Bundle?) { status.text = "در حال شنیدن مکالمه…" }
+                        override fun onReadyForSpeech(params: Bundle?) { if (speechToTextEnabled) status.text = "در حال شنیدن مکالمه…" }
                         override fun onBeginningOfSpeech() { status.text = "صدای گفتار دریافت شد…" }
                         override fun onRmsChanged(rmsdB: Float) {}
                         override fun onBufferReceived(buffer: ByteArray?) {}
                         override fun onEndOfSpeech() { status.text = "در حال پردازش گفتار…" }
                         override fun onError(error: Int) {
-                            if (!listening) return
+                            if (!listening || !speechToTextEnabled) return
                             if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
                                 scheduleRestart(350)
                             } else if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
@@ -144,7 +157,7 @@ class MainActivity : Activity() {
                                 baseText = joinText(baseText, words)
                                 showTranscript(baseText)
                             }
-                            if (listening) scheduleRestart(250)
+                            if (listening && speechToTextEnabled) scheduleRestart(250)
                         }
                         override fun onPartialResults(partialResults: Bundle?) {
                             val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
@@ -154,10 +167,14 @@ class MainActivity : Activity() {
                     })
                 }
             }
-            muteSystemSounds()
             listening = true
             baseText = transcript.text.toString()
-            beginRecognition()
+            if (speechToTextEnabled) {
+                muteSystemSounds()
+                beginRecognition()
+            } else {
+                status.text = "جلسه فعال است؛ تبدیل گفتار به متن خاموش است"
+            }
         } catch (e: Exception) {
             listening = false
             restoreSystemSounds()
@@ -166,7 +183,7 @@ class MainActivity : Activity() {
     }
 
     private fun beginRecognition() {
-        if (!listening) return
+        if (!listening || !speechToTextEnabled) return
         try {
             val tag = languageTags[language.selectedItemPosition.coerceIn(0, 1)]
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
@@ -182,6 +199,25 @@ class MainActivity : Activity() {
             listening = false
             restoreSystemSounds()
             status.text = "اجرای تشخیص گفتار ناموفق بود: ${e.message ?: "خطا"}"
+        }
+    }
+
+    private fun setSpeechRecognitionEnabled(enabled: Boolean) {
+        speechToTextEnabled = enabled
+        if (!listening) {
+            status.text = if (enabled) "آماده شنیدن" else "تبدیل گفتار به متن خاموش است"
+            return
+        }
+        handler.removeCallbacksAndMessages(null)
+        restarting = false
+        if (enabled) {
+            muteSystemSounds()
+            status.text = "تبدیل گفتار به متن فعال شد"
+            beginRecognition()
+        } else {
+            try { recognizer?.cancel() } catch (_: Exception) {}
+            restoreSystemSounds()
+            status.text = "جلسه فعال است؛ تبدیل گفتار به متن خاموش است"
         }
     }
 
@@ -274,6 +310,7 @@ class MainActivity : Activity() {
         text = textValue; textSize = 15f; typeface = Typeface.DEFAULT_BOLD
         setTextColor(Color.WHITE); gravity = Gravity.CENTER; setPadding(16, 16, 16, 16)
         background = rounded(color, 15); isClickable = true; isFocusable = true
+        setSoundEffectsEnabled(false)
         setOnClickListener { action() }
     }
 }
