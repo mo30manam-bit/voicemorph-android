@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Bundle
@@ -27,6 +28,7 @@ class MainActivity : Activity() {
     private var listening = false
     private var restarting = false
     private var baseText = ""
+    private var previousSystemVolume: Int? = null
     private val handler = Handler(Looper.getMainLooper())
     private val languages = arrayOf("فارسی", "English")
     private val languageTags = arrayOf("fa-IR", "en-US")
@@ -132,6 +134,7 @@ class MainActivity : Activity() {
                                 scheduleRestart(700)
                             } else {
                                 listening = false
+                                restoreSystemSounds()
                                 status.text = "تشخیص گفتار متوقف شد (کد خطا: $error)"
                             }
                         }
@@ -151,11 +154,13 @@ class MainActivity : Activity() {
                     })
                 }
             }
+            muteSystemSounds()
             listening = true
             baseText = transcript.text.toString()
             beginRecognition()
         } catch (e: Exception) {
             listening = false
+            restoreSystemSounds()
             status.text = "شروع تشخیص ناموفق بود: ${e.message ?: "خطای سرویس"}"
         }
     }
@@ -175,6 +180,7 @@ class MainActivity : Activity() {
             recognizer?.startListening(intent)
         } catch (e: Exception) {
             listening = false
+            restoreSystemSounds()
             status.text = "اجرای تشخیص گفتار ناموفق بود: ${e.message ?: "خطا"}"
         }
     }
@@ -196,12 +202,34 @@ class MainActivity : Activity() {
         transcript.setSelection(transcript.text.length)
     }
 
+    private fun muteSystemSounds() {
+        if (previousSystemVolume != null) return
+        try {
+            val audio = getSystemService(AUDIO_SERVICE) as AudioManager
+            previousSystemVolume = audio.getStreamVolume(AudioManager.STREAM_SYSTEM)
+            audio.setStreamVolume(AudioManager.STREAM_SYSTEM, 0, 0)
+        } catch (_: Exception) {
+            previousSystemVolume = null
+        }
+    }
+
+    private fun restoreSystemSounds() {
+        val oldVolume = previousSystemVolume ?: return
+        previousSystemVolume = null
+        try {
+            val audio = getSystemService(AUDIO_SERVICE) as AudioManager
+            val maxVolume = audio.getStreamMaxVolume(AudioManager.STREAM_SYSTEM)
+            audio.setStreamVolume(AudioManager.STREAM_SYSTEM, oldVolume.coerceIn(0, maxVolume), 0)
+        } catch (_: Exception) {}
+    }
+
     private fun stopListening(message: String) {
         listening = false
         restarting = false
         handler.removeCallbacksAndMessages(null)
         try { recognizer?.stopListening() } catch (_: Exception) {}
         try { recognizer?.cancel() } catch (_: Exception) {}
+        restoreSystemSounds()
         status.text = message
     }
 
